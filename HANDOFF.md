@@ -65,6 +65,9 @@ auto-osu-bpm/
   AutoTimer.pyw          desktop app (~860 lines)
   AutoTime.bat           no args: opens the app; files dropped on it: CLI run in a console
   Install AutoTimer.bat  double-click installer (runs setup.ps1)
+  installer\             AutoTimer-Setup.exe source: Install-AutoTimer.ps1 (downloads releases/latest/download/AutoTimer.zip
+                         into %LOCALAPPDATA%\Programs\AutoTimer, runs setup.ps1), Setup.cs (C# wrapper), build.ps1
+                         (csc + git archive -> installer\dist\; upload both files to each new release)
   setup.ps1              self-contained install: uv, Python 3.11, torch, requirements, FFmpeg, models, shortcut
   tools\                 created by the installer (uv, python, ffmpeg); not in git
   docs\index.html        GitHub Pages download page

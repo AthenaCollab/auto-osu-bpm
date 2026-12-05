@@ -9,15 +9,20 @@ No Python, FFmpeg or other software needed, and no admin rights. You need Window
 connection and about 5 GB of free disk space (about 2 GB without an NVIDIA card). An NVIDIA graphics card
 (GTX 10xx or newer) is optional; it makes timing much faster. Without one, AutoTimer runs on the CPU.
 
-1. Download the ZIP from the [latest release](https://github.com/AthenaCollab/auto-osu-bpm/releases/latest)
-   (*Source code (zip)*), and extract it to a folder, for example `Documents\AutoTimer`.
-2. Double-click **`Install AutoTimer.bat`**. It downloads a private copy of Python, PyTorch, the AI models
-   and FFmpeg into that folder (5–20 minutes) and creates an **AutoTimer** shortcut on your desktop.
-   If Windows shows "Windows protected your PC", click *More info → Run anyway*.
+1. Download **[AutoTimer-Setup.exe](https://github.com/AthenaCollab/auto-osu-bpm/releases/latest/download/AutoTimer-Setup.exe)**
+   and run it. If Windows shows "Windows protected your PC", click *More info → Run anyway* (the installer
+   isn't code-signed). If your browser asks, choose *Keep*.
+2. Wait 5–20 minutes. It installs AutoTimer into `%LOCALAPPDATA%\Programs\AutoTimer` and downloads a private
+   copy of Python, PyTorch, the AI models and FFmpeg into that folder. Then it creates an **AutoTimer**
+   shortcut on your desktop.
 3. Open **AutoTimer** from the desktop shortcut.
 
-If the install stops (for example, the internet drops), run `Install AutoTimer.bat` again; it continues.
-If you move the folder, run it again too. To uninstall, delete the folder and the desktop shortcut.
+To update, run `AutoTimer-Setup.exe` again: settings and saved timings are kept. If the install stops (for
+example, the internet drops), run it again; it continues. To uninstall, delete the
+`%LOCALAPPDATA%\Programs\AutoTimer` folder and the desktop shortcut.
+
+Without the installer: download `AutoTimer.zip` from the [latest release](https://github.com/AthenaCollab/auto-osu-bpm/releases/latest),
+extract it to any folder and double-click `Install AutoTimer.bat` in it.
 
 ## Start
 Open **AutoTimer** from the desktop shortcut (or double-click `AutoTime.bat`).

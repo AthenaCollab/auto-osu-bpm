@@ -16,3 +16,4 @@ backups_before_*/
 *.mp3
 *.flac
 tools/
+installer/dist/
