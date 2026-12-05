@@ -40,6 +40,13 @@ SR = 44100
 
 
 # --------------------------------------------------------------------------- audio io
+# FFmpeg that the installer put next to the app (toolsfmpegin) wins, and goes on PATH for Demucs too.
+_LOCAL_FF = Path(__file__).resolve().parent / "tools" / "ffmpeg" / "bin"
+if (_LOCAL_FF / "ffmpeg.exe").is_file():
+    import os as _os
+    _os.environ["PATH"] = str(_LOCAL_FF) + _os.pathsep + _os.environ.get("PATH", "")
+
+
 def ffmpeg_exe() -> str:
     exe = shutil.which("ffmpeg")
     if not exe:  # GUI may start before PATH picks up winget's FFmpeg
@@ -47,7 +54,8 @@ def ffmpeg_exe() -> str:
         hits = glob.glob(os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg*\*\bin\ffmpeg.exe"))
         exe = hits[0] if hits else None
     if not exe:
-        sys.exit("FFmpeg not found on PATH. Install it with:  winget install Gyan.FFmpeg  (then reopen the terminal)")
+        sys.exit("FFmpeg not found. Run 'Install AutoTimer.bat' again (it downloads FFmpeg), "
+                 "or install it with:  winget install Gyan.FFmpeg")
     return exe
 
 

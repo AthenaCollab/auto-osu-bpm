@@ -31,11 +31,16 @@ Weakest area: fast live-drummer metal where the beat tracker hops between on- an
 
 ## 2. Quick start
 
-Requirements: Windows, Python **3.11**, **FFmpeg** on PATH (`winget install Gyan.FFmpeg`), ideally an
+Requirements: Windows and internet. **`Install AutoTimer.bat`** (runs `setup.ps1`) needs no Python or FFmpeg:
+it downloads `uv` into `tools\uv\`, a uv-managed Python 3.11 into `tools\python\` (includes tkinter),
+creates `.venv`, installs torch 2.5.1 (cu121 if an NVIDIA card is found, else the CPU build; `-Cpu` forces
+CPU), `requirements.txt`, FFmpeg (gyan.dev essentials) into `tools\ffmpeg\bin\`, pre-downloads the models,
+self-tests, deletes the uv cache and makes the desktop shortcut (`-NoShortcut` skips it). Re-running it
+repairs/continues. The venv points at `tools\python`, so moving the folder needs a re-run. Ideally an
 NVIDIA GPU (runs on a GTX 1050 Ti 4 GB; CPU works but Demucs is slow).
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File setup.ps1      # creates .venv, installs torch 2.5.1+cu121 and requirements.txt
+& ".\Install AutoTimer.bat"                              # or: powershell -ExecutionPolicy Bypass -File setup.ps1 [-Cpu] [-NoShortcut]
 .\.venv\Scripts\pythonw.exe AutoTimer.pyw               # the app (or double-click AutoTime.bat)
 .\.venv\Scripts\python.exe auto_osu_bpm.py "song.mp3" --tempo-mult 2 --osu "map.osu"   # CLI
 .\.venv\Scripts\python.exe auto_osu_bpm.py --help
@@ -45,10 +50,10 @@ powershell -ExecutionPolicy Bypass -File setup.ps1      # creates .venv, install
 - First run downloads the Demucs `htdemucs` and Beat This! `final0` models. The Beat This download
   failed on this machine because of an expired root certificate in Python's store; `BeatTracker` sets
   `SSL_CERT_FILE` to `certifi`'s bundle to fix it.
-- `ffmpeg_exe()` also searches `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg*` because the app
-  can start before PATH picks up a fresh winget install.
-- A desktop shortcut "AutoTimer" points at `.venv\Scripts\pythonw.exe AutoTimer.pyw` (made with
-  `WScript.Shell`; recreate it on a new PC if wanted).
+- The engine puts `tools\ffmpeg\bin` first on PATH at import (so Demucs sees it too). `ffmpeg_exe()` then
+  uses PATH, then `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg*` (fresh winget installs).
+- The desktop shortcut "AutoTimer" points at `.venv\Scripts\pythonw.exe AutoTimer.pyw` (made by the installer
+  with `WScript.Shell`).
 
 ---
 
@@ -59,7 +64,10 @@ auto-osu-bpm/
   auto_osu_bpm.py        engine (~1640 lines)
   AutoTimer.pyw          desktop app (~860 lines)
   AutoTime.bat           no args: opens the app; files dropped on it: CLI run in a console
-  setup.ps1              one-time venv + install
+  Install AutoTimer.bat  double-click installer (runs setup.ps1)
+  setup.ps1              self-contained install: uv, Python 3.11, torch, requirements, FFmpeg, models, shortcut
+  tools\                 created by the installer (uv, python, ffmpeg); not in git
+  docs\index.html        GitHub Pages download page
   requirements.txt       demucs 4.0.1, librosa, soundfile, scipy, numpy, beat_this (GitHub zip), tkinterdnd2, pillow
   settings.json          app settings (written by the app; per user)
   autotimer.log          app errors (pythonw has no console - see §6)

@@ -5,24 +5,22 @@ blast beats, sudden tempo jumps, half-time breakdowns, silence breaks, drumless 
 click-tracked electronic music (which gets a single clean red line).
 
 ## Install (Windows)
-You need:
-- Windows 10 or 11.
-- [Python 3.11](https://www.python.org/downloads/release/python-3119/) (tick *Add python.exe to PATH* in the installer).
-- FFmpeg. Open PowerShell and run `winget install Gyan.FFmpeg`.
-- About 5 GB of free disk space.
-- Optional: an NVIDIA graphics card (GTX 10xx or newer). It makes timing much faster.
-  Without one, AutoTimer runs on the CPU.
+No Python, FFmpeg or other software needed, and no admin rights. You need Windows 10 or 11, an internet
+connection and about 5 GB of free disk space (about 2 GB without an NVIDIA card). An NVIDIA graphics card
+(GTX 10xx or newer) is optional; it makes timing much faster. Without one, AutoTimer runs on the CPU.
 
-Steps:
-1. Download the code: the green **Code → Download ZIP** button on GitHub, or the latest release.
-   Extract the ZIP to a folder, for example `Documents\AutoTimer`.
-2. Open that folder, right-click `setup.ps1` and select **Run with PowerShell**. Or run this command in the folder:
-   `powershell -ExecutionPolicy Bypass -File setup.ps1`
-   Setup takes 5–15 minutes. On the first timed song, the AI models (Demucs, Beat This!) download automatically (a few hundred MB).
-3. Double-click `AutoTime.bat` to open the app.
+1. Download the ZIP from the [latest release](https://github.com/AthenaCollab/auto-osu-bpm/releases/latest)
+   (*Source code (zip)*), and extract it to a folder, for example `Documents\AutoTimer`.
+2. Double-click **`Install AutoTimer.bat`**. It downloads a private copy of Python, PyTorch, the AI models
+   and FFmpeg into that folder (5–20 minutes) and creates an **AutoTimer** shortcut on your desktop.
+   If Windows shows "Windows protected your PC", click *More info → Run anyway*.
+3. Open **AutoTimer** from the desktop shortcut.
+
+If the install stops (for example, the internet drops), run `Install AutoTimer.bat` again; it continues.
+If you move the folder, run it again too. To uninstall, delete the folder and the desktop shortcut.
 
 ## Start
-Double-click `AutoTime.bat` (or a desktop shortcut to it).
+Open **AutoTimer** from the desktop shortcut (or double-click `AutoTime.bat`).
 
 1. Drop songs onto the window (or click the drop box). Dropping a `.osu` picks the beatmap and its song.
 2. Optional: choose the `.osu` and tick *Write red lines into it*. A backup goes to the output folder first and green lines are kept.
@@ -143,7 +141,8 @@ Beat This! results are cached next to the drum stem, so a rerun of the same song
   finished red lines exactly, so it never changes where the beats are).
 
 ## Setup on another PC
-Python 3.11 + FFmpeg on PATH, then `powershell -ExecutionPolicy Bypass -File setup.ps1`.
+Run `Install AutoTimer.bat` (see Install). Options for `setup.ps1`: `-Cpu` installs the CPU build of PyTorch
+even with an NVIDIA card, `-NoShortcut` skips the desktop shortcut. Everything goes into `tools\` and `.venv\`.
 
 ## Tests
 `tests/make_synthetic.py` (drifting live drums, sudden 196 BPM blast, ritardando, drumless intro) and

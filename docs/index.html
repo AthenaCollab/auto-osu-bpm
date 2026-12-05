@@ -82,22 +82,16 @@
 <section>
   <div class="wrap">
     <h2>Install</h2>
-    <p>You need:</p>
-    <ul class="req">
-      <li><a href="https://www.python.org/downloads/release/python-3119/">Python 3.11</a>. Tick
-        <em>Add python.exe to PATH</em> in the installer.</li>
-      <li>FFmpeg. Open PowerShell and run <code>winget install Gyan.FFmpeg</code>.</li>
-      <li>About 5 GB of free disk space.</li>
-    </ul>
-    <p>Then:</p>
+    <p>No Python, FFmpeg or other software needed, and no admin rights. You need Windows 10 or 11, an
+      internet connection and about 5 GB of free disk space.</p>
     <ol class="steps">
-      <li>Download the latest release (or <a href="https://github.com/AthenaCollab/auto-osu-bpm/archive/refs/heads/main.zip">the
-        current code as a ZIP</a>) and extract it to a folder, for example <code>Documents\AutoTimer</code>.</li>
-      <li>In that folder, right-click <code>setup.ps1</code> and select <strong>Run with PowerShell</strong>.
-        Or run this command in the folder:
-        <pre><code>powershell -ExecutionPolicy Bypass -File setup.ps1</code></pre>
-        Setup takes 5–15 minutes. The AI models download automatically the first time you time a song.</li>
-      <li>Double-click <code>AutoTime.bat</code> to open the app. Drop a song on it and press
+      <li>Download the ZIP from the <a href="https://github.com/AthenaCollab/auto-osu-bpm/releases/latest">latest
+        release</a> (<em>Source code (zip)</em>) and extract it to a folder, for example
+        <code>Documents\AutoTimer</code>.</li>
+      <li>Double-click <strong><code>Install AutoTimer.bat</code></strong>. It downloads everything AutoTimer
+        needs into that folder (5–20 minutes) and puts an <strong>AutoTimer</strong> shortcut on your desktop.
+        If Windows says "Windows protected your PC", click <em>More info → Run anyway</em>.</li>
+      <li>Open <strong>AutoTimer</strong> from the desktop. Drop a song on it and press
         <strong>Auto-time</strong>.</li>
     </ol>
     <p class="warn">The first time you time a song, it takes a few minutes (drum separation). After that,
