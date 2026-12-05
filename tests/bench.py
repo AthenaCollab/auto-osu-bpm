@@ -1,0 +1,141 @@
+"""Accuracy benchmark against human-timed osu! maps (read-only on the Songs folder).
+
+  python tests/bench.py run  <songs_dir> <out_dir> [ids...]   time each map's audio with AutoTimer
+  python tests/bench.py score <songs_dir> <out_dir> [ids...]  compare with the map's red lines
+  extra engine options for "run": set AT_ARGS, e.g. AT_ARGS="--strict-lines"
+
+Metrics per song (our red-line grid vs the mapper's beats, over the span the mapper timed):
+  hit@5/10/20  share of the mapper's beats that have one of our grid beats within 5/10/20 ms
+  med          median signed offset of matched beats (ms; + = we are late)
+  level        our beats per mapper beat (1.0 = same BPM level, 2.0 = double, 0.5 = half)
+  lines        our red lines / the mapper's red lines
+"""
+import json, os, subprocess, sys
+from pathlib import Path
+import numpy as np
+
+APP = Path(__file__).resolve().parents[1]
+PY = APP / ".venv" / "Scripts" / "python.exe"
+BENCH = {  # folder id prefix -> label
+    "1587244": "TUYU - Envy (pop, 1 line)",
+    "2488270": "Long Faces - Jane! (indie rock, 1 line)",
+    "1370962": "Misato - CG901B (electronic, 1 line)",
+    "beatmap-639318831328340186": "Nile - Permitting (metal, 1 line)",
+    "2514335": "tolz - Telescope (electronic, 1 line)",
+    "1287874": "S.F.A - Dienos Advento (1 line)",
+    "1528188": "Lorna Shore - To The Hellfire",
+    "2311166": "Cattle Decapitation - Your Disposal",
+    "2122362": "Archspire - A Dark Horizontal",
+    "2374910": "Judas Priest - Painkiller (live timing)",
+    "2270581": "Ne Obliviscaris - Forget Not (live timing)",
+    "2284018": "Kardashev - Snow-Sleep",
+    "1064929": "Native Construct - Spark of the Archon",
+    "2056117": "Dream Theater - Panic Attack",
+}
+
+
+def find(songs: Path, pid: str):
+    for d in songs.iterdir():
+        if d.is_dir() and d.name.startswith(pid):
+            osus = sorted(d.glob("*.osu"))
+            if osus:
+                return d, osus[0]
+    return None, None
+
+
+def red_lines(osu: Path):
+    sec, audio, red = None, None, []
+    for line in osu.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
+        s = line.strip()
+        if s.startswith("["):
+            sec = s
+            continue
+        if s.startswith("AudioFilename:"):
+            audio = s.split(":", 1)[1].strip()
+        if sec == "[TimingPoints]" and s:
+            f = s.split(",")
+            if len(f) >= 2 and float(f[1]) > 0 and (len(f) < 7 or f[6].strip() == "1"):
+                red.append((float(f[0]), float(f[1])))
+    return audio, sorted(red)
+
+
+def grid(lines, end_ms):
+    out = []
+    for i, (t0, L) in enumerate(lines):
+        stop = lines[i + 1][0] if i + 1 < len(lines) else end_ms
+        k = 0
+        while t0 + k * L < stop - 0.5:
+            out.append(t0 + k * L)
+            k += 1
+    return np.array(out)
+
+
+def score_one(osu: Path, res: dict):
+    _, hred = red_lines(osu)
+    dur = res["duration_s"] * 1000
+    hg = grid(hred, dur)
+    sh = res["offset_ms"] + res.get("osu_sync_ms", 0.0)
+    ours = grid([(round(g["time_ms"] + sh), g["beat_len"]) for g in res["segments"]], dur)
+    # only where the mapper timed music, and only where we produced a grid
+    hg = hg[(hg >= max(hred[0][0], ours[0] - 1)) & (hg <= min(dur - 500, ours[-1] + 1))]
+    i = np.clip(np.searchsorted(ours, hg), 1, len(ours) - 1)
+    d = np.where(np.abs(hg - ours[i - 1]) < np.abs(hg - ours[i]), hg - ours[i - 1], hg - ours[i])
+    d = -d  # + = ours later than the mapper
+    m = np.abs(d) <= 20
+    span = (ours >= hg[0]) & (ours <= hg[-1])
+    level = float(span.sum() / max(1, len(hg)))
+    # level-matched: if we chose half / a third of the mapper's BPM, compare our beats with every
+    # 2nd / 3rd mapper beat instead (a BPM convention, not a timing error)
+    f = int(round(1 / level)) if level < 0.75 else 1
+    hsub = hg[np.argmin([np.median(np.abs(hg[o::f, None] - ours[None, :]).min(axis=1)) for o in range(f)])::f] if f > 1 else hg
+    j = np.clip(np.searchsorted(ours, hsub), 1, len(ours) - 1)
+    dm = np.minimum(np.abs(hsub - ours[j - 1]), np.abs(hsub - ours[j]))
+    # offset-corrected: mappers' global offsets differ by tens of ms (their choice, not something
+    # an auto-timer can know) - shift our grid by the best constant and score beat placement only
+    best = 0.0
+    for shv in np.arange(-150, 151, 2):
+        x = hsub
+        jj = np.clip(np.searchsorted(ours + shv, x), 1, len(ours) - 1)
+        dd = np.minimum(np.abs(x - ours[jj - 1] - shv), np.abs(x - ours[jj] - shv))
+        best = max(best, float(np.mean(dd <= 10)))
+    return {
+        "oc10": best,
+        "hit5": float(np.mean(np.abs(d) <= 5)), "hit10": float(np.mean(np.abs(d) <= 10)),
+        "hit20": float(np.mean(m)), "med": float(np.median(d[m])) if m.any() else float("nan"),
+        "level": level, "lines": len(res["segments"]), "hlines": len(hred),
+        "lv10": float(np.mean(dm <= 10)), "lv20": float(np.mean(dm <= 20)),
+    }
+
+
+def main():
+    mode, songs, out = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+    ids = sys.argv[4:] or list(BENCH)
+    rows = []
+    for pid in ids:
+        d, osu = find(songs, pid)
+        if not osu:
+            print("missing", pid); continue
+        audio, _ = red_lines(osu)
+        o = out / pid
+        if mode == "run":
+            o.mkdir(parents=True, exist_ok=True)
+            r = subprocess.run([str(PY), str(APP / "auto_osu_bpm.py"), str(d / audio), "--out", str(o), "--no-preview", *os.environ.get("AT_ARGS", "").split()],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace")
+            print(pid, "exit", r.returncode, (r.stdout.strip().splitlines() or [""])[-1][:80] if r.returncode else "", flush=True)
+            continue
+        js = list(o.glob("*.timing.json"))
+        if not js:
+            print("no result", pid); continue
+        s = score_one(osu, json.loads(js[0].read_text(encoding="utf-8")))
+        rows.append(s)
+        print(f"{BENCH.get(pid, pid)[:42]:42s} hit5 {s['hit5']:5.1%} hit10 {s['hit10']:5.1%} hit20 {s['hit20']:5.1%} "
+              f"med {s['med']:+6.1f} level {s['level']:4.2f} lines {s['lines']:4d}/{s['hlines']} "
+              f"| same-level hit10 {s['lv10']:5.1%} hit20 {s['lv20']:5.1%} | offset-corrected hit10 {s['oc10']:5.1%}")
+    if rows:
+        k = lambda key: np.mean([r[key] for r in rows])
+        print(f"{'MEAN':42s} hit5 {k('hit5'):5.1%} hit10 {k('hit10'):5.1%} hit20 {k('hit20'):5.1%} same-level hit10 {k('lv10'):5.1%} hit20 {k('lv20'):5.1%} offset-corrected hit10 {k('oc10'):5.1%} "
+              f"med {np.nanmedian([r['med'] for r in rows]):+6.1f}")
+
+
+if __name__ == "__main__":
+    main()

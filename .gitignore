@@ -1,0 +1,17 @@
+# Local environment and caches
+.venv/
+__pycache__/
+*.pyc
+.cache/
+# Personal app state (folders, last song)
+settings.json
+autotimer.log
+# Big local test output and the owner's backups
+tests/out/
+tests/bench_out/
+backups_before_*/
+# Audio never belongs in the repo
+*.wav
+*.ogg
+*.mp3
+*.flac

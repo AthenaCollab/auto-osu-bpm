@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoTimer: automatic osu! timing</title>
+<meta name="description" content="AutoTimer makes the red lines (BPM timing) for osu! and StepMania automatically, including for metal songs with live drummers and tempo changes.">
+<style>
+  :root {
+    --bg: #14151b; --panel: #1d1f29; --panel2: #252836; --line: #323647;
+    --text: #e9e9f2; --muted: #8b90a6; --pink: #ff66aa; --blue: #66ccff; --good: #7be0a0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  a { color: var(--blue); }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 0 24px; }
+  header { padding: 72px 0 48px; border-bottom: 1px solid var(--line);
+           background: radial-gradient(ellipse at top, #2a1d2a 0%, var(--bg) 70%); }
+  h1 { font-size: 48px; line-height: 1.1; margin: 0 0 12px; }
+  h1 span { color: var(--pink); }
+  .tag { font-size: 20px; color: var(--muted); max-width: 640px; margin: 0 0 32px; }
+  .btns { display: flex; gap: 12px; flex-wrap: wrap; }
+  .btn { display: inline-block; padding: 14px 24px; border-radius: 10px; font-weight: 600;
+         text-decoration: none; transition: transform .12s ease, box-shadow .12s ease; }
+  .btn:hover { transform: translateY(-2px); }
+  .btn.main { background: var(--pink); color: #1a0d14; box-shadow: 0 6px 20px #ff66aa40; }
+  .btn.alt { background: var(--panel2); color: var(--text); border: 1px solid var(--line); }
+  .note { color: var(--muted); font-size: 14px; margin-top: 14px; }
+  section { padding: 48px 0; border-bottom: 1px solid var(--line); }
+  h2 { font-size: 28px; margin: 0 0 20px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .card h3 { margin: 0 0 8px; font-size: 18px; color: var(--blue); }
+  .card p { margin: 0; color: var(--muted); }
+  ol.steps { padding-left: 0; list-style: none; counter-reset: s; margin: 0; }
+  ol.steps li { counter-increment: s; position: relative; padding: 0 0 20px 52px; }
+  ol.steps li::before { content: counter(s); position: absolute; left: 0; top: -2px; width: 36px; height: 36px;
+         border-radius: 50%; background: var(--panel2); border: 2px solid var(--pink); color: var(--pink);
+         font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  code { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px;
+         font-family: Consolas, monospace; font-size: 14px; }
+  pre { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+        overflow-x: auto; }
+  pre code { background: none; border: 0; padding: 0; }
+  ul.req { margin: 0; padding-left: 20px; }
+  ul.req li { margin-bottom: 6px; }
+  .warn { border-left: 3px solid var(--pink); padding: 2px 0 2px 14px; color: var(--muted); }
+  footer { padding: 32px 0 48px; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>Auto<span>Timer</span></h1>
+    <p class="tag">Makes the red lines (BPM timing) for osu! and StepMania automatically. It is built for
+      the hard songs: metal with live drummers, blast beats, tempo changes, breakdowns and quiet intros.</p>
+    <div class="btns">
+      <a class="btn main" href="https://github.com/AthenaCollab/auto-osu-bpm/releases/latest">Download for Windows</a>
+      <a class="btn alt" href="https://github.com/AthenaCollab/auto-osu-bpm">View on GitHub</a>
+    </div>
+    <p class="note">Free and open source (MIT). Windows 10/11. An NVIDIA GPU is optional but makes it much faster.</p>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <h2>What it does</h2>
+    <div class="grid">
+      <div class="card"><h3>Drop a song, get timing</h3><p>Drop an audio file or a <code>.osu</code> onto the
+        window and press Auto-time. You get the red lines, a tempo graph and a click preview to check by ear.</p></div>
+      <div class="card"><h3>Handles live drummers</h3><p>It separates the drums with AI, tracks the beat and
+        follows the drummer's real tempo, with a new red line only where the tempo really changes.</p></div>
+      <div class="card"><h3>Shows where to check</h3><p>Spots where the timing may be wrong (no drum hits,
+        an unsure beat tracker, an unclear start) are marked on the tempo graph and listed in the log.</p></div>
+      <div class="card"><h3>Writes your beatmap</h3><p>Copy the [TimingPoints], write them into a
+        <code>.osu</code> (with a backup, green lines kept), create a new beatmap, or open in ArrowVortex.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Install</h2>
+    <p>You need:</p>
+    <ul class="req">
+      <li><a href="https://www.python.org/downloads/release/python-3119/">Python 3.11</a>. Tick
+        <em>Add python.exe to PATH</em> in the installer.</li>
+      <li>FFmpeg. Open PowerShell and run <code>winget install Gyan.FFmpeg</code>.</li>
+      <li>About 5 GB of free disk space.</li>
+    </ul>
+    <p>Then:</p>
+    <ol class="steps">
+      <li>Download the latest release (or <a href="https://github.com/AthenaCollab/auto-osu-bpm/archive/refs/heads/main.zip">the
+        current code as a ZIP</a>) and extract it to a folder, for example <code>Documents\AutoTimer</code>.</li>
+      <li>In that folder, right-click <code>setup.ps1</code> and select <strong>Run with PowerShell</strong>.
+        Or run this command in the folder:
+        <pre><code>powershell -ExecutionPolicy Bypass -File setup.ps1</code></pre>
+        Setup takes 5–15 minutes. The AI models download automatically the first time you time a song.</li>
+      <li>Double-click <code>AutoTime.bat</code> to open the app. Drop a song on it and press
+        <strong>Auto-time</strong>.</li>
+    </ol>
+    <p class="warn">The first time you time a song, it takes a few minutes (drum separation). After that,
+      AutoTimer reuses the saved result for the same song and settings.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>How accurate is it?</h2>
+    <p>On a test set of 14 ranked maps by other mappers (pop, electronic, rock and a lot of metal),
+      about 75% of AutoTimer's beats land within 10 ms of the mapper's beats after the global offset is
+      removed. Steady, click-tracked songs usually get one exact red line. Fast live metal, rubato
+      (free-tempo) parts and intros without drums are the hardest. Always listen to the click preview
+      and fix the marked spots before you map.</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    AutoTimer is MIT licensed. It uses <a href="https://github.com/CPJKU/beat_this">Beat This!</a> (CPJKU),
+    <a href="https://github.com/facebookresearch/demucs">Demucs</a> (Meta), librosa, PyTorch and FFmpeg.
+    Not affiliated with osu! or ppy.
+  </div>
+</footer>
+</body>
+</html>
