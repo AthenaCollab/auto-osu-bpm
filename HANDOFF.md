@@ -24,7 +24,7 @@ Two parts:
 The project owner maps **osu!mania 4K** (mostly tech-death / black metal), times with BPM fix = Double,
 and judges results in the osu! editor. That is the main use case.
 
-**Status:** working and in daily use. Latest engine timing version: `TIMING_VERSION = "2026-12-05n"`.
+**Status:** working and in daily use. Latest engine timing version: `TIMING_VERSION = "2026-12-06a"`.
 Weakest area: fast live-drummer metal where the beat tracker hops between on- and off-beat (see §9).
 
 ---
@@ -108,9 +108,13 @@ In order. Function names are in `auto_osu_bpm.py`.
 3. **Saved timing?** — `library_file` / `load_saved_timing`: same audio bytes + same timing settings +
    same `TIMING_VERSION` → reuse and jump to step 14 (§5.8). Otherwise:
 4. **Drum stem** — `separate_drums`: `python -m demucs.separate -n htdemucs --two-stems drums --shifts 0` (GPU, CPU
-   fallback; `--cpu` forces CPU for everything), cached.
+   fallback; `--cpu` forces CPU for everything), cached. **Demucs bypass** (guide v5, `demucs_smeared`):
+   if the stem's transient sharpness (p99 / mean onset strength) < 0.75 × the mix's, Demucs smeared the
+   attacks (chiptune / synth / no drums) → drums dropped, mix only (`--no-demucs-bypass` to keep them).
+   Bench stems are 1.5–2.5× sharper than their mixes; `tests/make_chiptune.py` is the case it is for.
 5. **Adaptive blend** — `adaptive_blend`: per 0.25 s, 80% drums + 20% mix where the drums make up a real
    share of the sound (judged relative to the mix, so quiet drums still count), 100% mix elsewhere.
+   `--blend abs` = guide v5's absolute −30 dBFS floor (`abs_blend`, cache name `blendabs`).
 6. **Beat tracking** — `CachedTracker` → Beat This! (`Audio2Beats`, `dbn=False` so tempo can move
    freely) on the blend (`--track-on auto`). Beats + downbeats; cached per song (`beats_<name>_<ckpt>_v1.npz`).
    With `--speed auto` (default) it also tracks `half_speed(blend)` (resample to 22.05 kHz +
@@ -124,6 +128,14 @@ In order. Function names are in `auto_osu_bpm.py`.
    (before each tracking's first 8-beat run) from the other tracking (×2 → midpoints added, ×0.5 →
    every other beat): half-speed tracking often finds nothing in quiet intros. Only the start: filling
    mid-song gaps too gave messy breakdown lines (Lorna Shore 55 → 42%).
+   `--select window` (guide v5, opt-in): also tracks `double_speed(blend)` (rate 2, beats × 2, cache
+   `blend_double`), then `window_select` builds the normal-count and half-count candidates: per 4 s window
+   (`--sel-window`) the tracking whose beats score best on 0.6 × tracker confidence (`--sel-w-ai`) +
+   0.4 × `phys_score` (4-band `multiband_env` of the mix, ±25 ms, vs the window's p95) wins, the reference
+   getting `--sel-bonus` (0.02). Every candidate is first brought to the reference's count (`to_level`:
+   midpoints / every other beat) so switching never changes the BPM level. Where the best confidence <
+   0.45 (`--dsp-conf`) and there is sound, `librosa.beat.beat_track` on the 4-band envelope may take over
+   (`--no-dsp-fallback`). The speed choice then runs on the two merged candidates as usual.
    The tracker also returns its frame-wise beat probability (sigmoid of the beat logits, 50 fps), cached
    as `p` in the same npz; `CachedTracker.confidence` gets it for the chosen tracking (one extra model
    pass for caches made before this) and it is saved with the timing (`conf`, `conf_dt`) for the radar.
@@ -142,7 +154,11 @@ In order. Function names are in `auto_osu_bpm.py`.
 11. **Repair** — `clean_beats` again, then `repair_beats` (§5.4).
 12. **Red lines** — `build_segments` per island (`split_islands` cuts at long gaps; islands < 4 beats are
     dropped): `steady_segment` (one line for click-tracked sections) → else `robust_segments` (§5.3) →
-    `merge_steady` joins neighbours one tempo explains.
+    `merge_steady` joins neighbours one tempo explains. After the speed choice (it counts lines/min;
+    joining earlier flipped Kardashev), the **step merge** (`--steps`, default; `STEPS_TOL` 0.8):
+    `merge_steady(strict=False, max_out=0.3, nice=True, check_tol=0.8 × drift)` joins neighbours one tempo
+    explains for 70% of the beats with a 9-beat running error ≤ 1.5 × 0.8 × drift, rounded to the roundest
+    BPM (1 / 0.5 / 0.25 / 0.05 / 0.01) that fits as well. For click-tracked songs with tempo steps.
 13. **Main-BPM baseline** — `main_bpm`, `baseline_clamp`, `tempo_check` (§5.5); then the **intro fix**
     (off with `--no-intro-fix`): `intro_steady` joins the red lines from the start that one tempo explains
     (`steady_fit`, window ending at a red line within 90 s, longest first, ≥ 90% of beats within 20 ms, must
@@ -285,7 +301,8 @@ mania 4K, HP 8, OD 8.
 | `make_dense.py` | Nile-style dense double bass / blast (the tracker itself is ambiguous here; not used for tuning) |
 | `score.py`, `score_sections.py` | red-line grid vs truth (overall / per section). Run the engine with `--osu-sync 0 --retime` for these |
 | `bench_scan.py` | list candidate maps in an osu! Songs folder |
-| `bench.py run|score <Songs> <out>` | 14 maps by other mappers; metrics: hit5/10/20, same-BPM-level, offset-corrected hit10, red-line counts. Extra engine args via `AT_ARGS` |
+| `bench.py run|score <Songs> <out> [ids|long|all]` | 14 maps by other mappers (`long`: 8 more, 7–12 min, live-timed; `all`: 22); metrics: hit5/10/20, same-BPM-level, offset-corrected hit10 (`oc10`), **any-level** (`al10`: per 30 s window our BPM may be p/q of the mapper's — 2/3, 3/4…; only every q-th mapper beat must have one of ours), red-line counts. `AT_ARGS` = extra engine args, `AT_ENGINE` = another engine file, `AT_CACHE` = share another run's drum stems / tracker caches (`--cache-root`) |
+| `make_chiptune.py` | drumless square-wave track 150 → 165 BPM with a pause (the Demucs-bypass case) |
 | `mine_bench.py <Songs> <out> name=engine.py[::args] ...` | compares engine versions against the owner's 8 hand-timed maps (hard-coded IDs — needs that osu! library) |
 | `offset_survey.py`, `offset_mine.py` | measure where mappers / the owner place beats vs. hits (the osu! sync evidence) |
 | `onset_calib.py`, `bench_beats.py` | hit-start estimator comparison; per-beat analysis vs mapper beats |
@@ -294,7 +311,9 @@ mania 4K, HP 8, OD 8.
 The benchmarks read the osu! Songs folder **read-only**. They need the same maps to reproduce; the
 synthetic tests are self-contained.
 
-**Latest numbers** (TIMING_VERSION 2026-12-05n, + backward fill / guide v4): owner 64.7% hit10, other
+**Latest numbers** (TIMING_VERSION 2026-12-06a, step merge + Demucs bypass): owner 65.4% hit10 (59 red lines/map, was 77); 14 maps oc10 74.4% / any-level 79.0%; long songs oc10 44.1% / any-level 53.0%; synthetic unchanged (drifting track 8 beats > 10 ms, steady 0.5 ms, quiet ≤ 10 ms). Results: `tests/bench_out/all_final6.txt`, `mine_v6_t08.txt`.
+
+Earlier (TIMING_VERSION 2026-12-05n, + backward fill / guide v4): owner 64.7% hit10, other
 mappers 75.2% oc10, synthetic unchanged; every test song's first red line is within 0.8 s of the mapper's
 (were 7.3 / 12.8 / 3.6 s late on Nile / Azgaja / Sun Eater). First-20-s accuracy 53.3% / 68.1%. The speed
 choice (`--speed auto`) counts lines/min and snaps only after both trackings' first 8-beat run
@@ -342,6 +361,9 @@ Earlier (TIMING_VERSION 2026-12-05f):
 | `--metal-filter` (HPSS + 40–350 Hz + 2–4 kHz, cymbals stripped) as default | only Lorna Hellfire improved (49 → 62%); mean 62.0 → 60.4% → kept as opt-in flag |
 | Filling every gap > 2 s of one tracking from the other | Lorna Shore 55 → 42% (messy breakdown lines), flipped speed picks → start only |
 | Intro carry-back from the first solid line alone | that line is 40–70 s in on live metal; live drift breaks the extrapolation → `intro_steady` first |
+| Guide v5 per-window selection (`--select window`) as default | long songs 43.5 → 49.4% oc10, but 14 maps 75.2 → 68.1% (Nile 100 → 68% from the DSP fallback, Archspire 89 → 77, Forget Not 50 → 30); variants (no DSP, reference bonus 0.1 / 0.25) on 8 songs: oc10 59.8–60.7 vs 60.6 default, any-level 63.6–67.7 vs 68.9 → opt-in |
+| Step merge with `check_tol` = drift (1.0) | merged the drifting synthetic section (8 → 13 beats > 10 ms) and cost Native Construct 62 → 51% → 0.8 |
+| Step merge inside `build_segments` (before the speed choice) | changed lines/min → flipped the half/normal pick: Kardashev 51 → 31% → runs after the choice |
 | Guide v4's 2 s silence before Beat This! (`--track-pad 2`) as default | Native Construct 62 → 82% but Painkiller 69 → 60%, Lorna Shore 55 → 44%, Archspire 89 → 85%; owner mean 63.3 vs 63.7 without → off by default (cache `_v1` = no pad, `_v2` = 2 s) |
 | Guide v4's −30 dB absolute drum threshold for the blend | not applied: the relative drum share was the fix for quiet passages (history 3) |
 | `intro_steady` looser (80% within 30 ms) | huge intro wins (Lorna 49 → 99%, Long Faces 69 → 88% whole song) but Painkiller (live drift) and Cattle Disposal lost up to 17 points → 90% within 20 ms |
@@ -361,6 +383,11 @@ Earlier (TIMING_VERSION 2026-12-05f):
 - **Filled-in song starts** (backward fill, guide v4) are a guess where there is no hit to snap to: the start is
   no longer empty, but e.g. Azgaja's first 20 s are only ~24% right. First-20-s accuracy on the owner maps
   went 55.9% (05l) -> 53.3% (05n); the per-song breakdown of that drop was not kept, so the cause is unknown.
+- **Long songs** (`bench.py ... long`): 44% oc10 / 53% any-level vs ~75% on the 14 shorter maps. Per 30 s
+  window only 44% of mapper beats sit in windows where we count at the mapper's level; 11% are 2:3 and 7% 3:4
+  (Tapestry: mapper 231 vs our 154; Craving: 148 vs 111) — a dotted / triplet pulse, not fixable with BPM fix
+  ×2 / ×0.5. Some mapper grids are themselves off the drums locally (Savage Seraphim 180–300 s: the mapper's
+  162 BPM line needs +75 ms to land on the drum onsets, ours 0–12 ms), so these maps under-rate us.
 - **Meter** is a majority vote of detected downbeats; often wrong on odd meters (cosmetic: barlines).
 - Mapper-specific global offsets (±10–40 ms) can't be predicted → Offset setting.
 - Double-time sections are kept at the main tempo's level by design (§5.5).
@@ -414,3 +441,7 @@ Earlier (TIMING_VERSION 2026-12-05f):
 15. "The first 7 seconds of some songs are empty" + guide v4 → `backfill_intro`, off-beat-tolerant
     `intro_fix`, speed choice ignores the filled start, determinism (`make_deterministic`, Demucs
     `--shifts 0`), `--cpu`, `--track-pad` (default 0). Backup before: `backups_before_halfspeed/auto_osu_bpm_intro.py`.
+16. "Still inaccurate, master the timings including long songs" + guide v5 → long-song benchmark set and
+    any-level metric, Demucs bypass, 2× pass + per-window selection + DSP fallback + `--blend abs` (opt-in:
+    worse on average), tempo-jump radar flag, step merge (default), `--cache-root`, one-click installer
+    earlier the same day. Backup before: git commit 46c9da8. TIMING_VERSION 2026-12-06a.

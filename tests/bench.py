@@ -1,8 +1,8 @@
 """Accuracy benchmark against human-timed osu! maps (read-only on the Songs folder).
 
-  python tests/bench.py run  <songs_dir> <out_dir> [ids...]   time each map's audio with AutoTimer
+  python tests/bench.py run  <songs_dir> <out_dir> [ids...|long|all]   time each map's audio with AutoTimer
   python tests/bench.py score <songs_dir> <out_dir> [ids...]  compare with the map's red lines
-  extra engine options for "run": set AT_ARGS, e.g. AT_ARGS="--strict-lines"
+  extra engine options for "run": set AT_ARGS, e.g. AT_ARGS="--strict-lines"; another engine file: AT_ENGINE
 
 Metrics per song (our red-line grid vs the mapper's beats, over the span the mapper timed):
   hit@5/10/20  share of the mapper's beats that have one of our grid beats within 5/10/20 ms
@@ -32,6 +32,17 @@ BENCH = {  # folder id prefix -> label
     "1064929": "Native Construct - Spark of the Archon",
     "2056117": "Dream Theater - Panic Attack",
 }
+LONG = {  # long songs (7-12 min) with live timing by other mappers: run with the id "long"
+    "2354034": "Ne Obliviscaris - Within the Chamber (11m)",
+    "2099620": "Ne Obliviscaris - Tapestry (11m)",
+    "755311": "Ne Obliviscaris - Libera (12m)",
+    "1624179": "Craving - Breath After Breath (7m)",
+    "2093894": "Ne Obliviscaris - Plague Flowers (10m)",
+    "2463676": "Deathguy - The Promised Land (11m)",
+    "2307212": "Deathguy - Savage Seraphim (10m)",
+    "597321": "Fleshgod Apocalypse - The Deceit (7m)",
+}
+LABEL = {**BENCH, **LONG}
 
 
 def find(songs: Path, pid: str):
@@ -98,8 +109,32 @@ def score_one(osu: Path, res: dict):
         jj = np.clip(np.searchsorted(ours + shv, x), 1, len(ours) - 1)
         dd = np.minimum(np.abs(x - ours[jj - 1] - shv), np.abs(x - ours[jj] - shv))
         best = max(best, float(np.mean(dd <= 10)))
+    # any-level: per 30 s window our BPM may be p/q of the mapper's (2/3, 3/4: a dotted / triplet count,
+    # a convention as much as an error); then only every q-th mapper beat should have one of ours on it.
+    # Same best constant shift. Measures beat placement whatever BPM level either side chose.
+    RAT = [(1, 1), (2, 1), (1, 2), (3, 2), (2, 3), (3, 4), (4, 3), (3, 1), (1, 3), (4, 1), (1, 4)]
+    def al(shv):
+        hit, n = 0, 0
+        for w0 in np.arange(hg[0], hg[-1] + 1, 30000):
+            h = hg[(hg >= w0) & (hg < w0 + 30000)]
+            o = ours[(ours >= w0 - 2000) & (ours < w0 + 32000)]
+            if len(h) < 4 or len(o) < 4:
+                n += len(h); continue
+            r = np.median(np.diff(h)) / np.median(np.diff(o))
+            p_, q_ = min(RAT, key=lambda x: abs(np.log(r * x[1] / x[0])))
+            if abs(np.log(r * q_ / p_)) > 0.05:
+                n += len(h); continue
+            best_o = 0.0
+            for off in range(q_):
+                x = h[off::q_]
+                jj = np.clip(np.searchsorted(o + shv, x), 1, len(o) - 1)
+                dd = np.minimum(np.abs(x - o[jj - 1] - shv), np.abs(x - o[jj] - shv))
+                best_o = max(best_o, float(np.mean(dd <= 10)))
+            hit += best_o * len(h); n += len(h)
+        return hit / max(1, n)
+    al10 = max(al(shv) for shv in np.arange(-150, 151, 4))
     return {
-        "oc10": best,
+        "oc10": best, "al10": al10,
         "hit5": float(np.mean(np.abs(d) <= 5)), "hit10": float(np.mean(np.abs(d) <= 10)),
         "hit20": float(np.mean(m)), "med": float(np.median(d[m])) if m.any() else float("nan"),
         "level": level, "lines": len(res["segments"]), "hlines": len(hred),
@@ -110,6 +145,10 @@ def score_one(osu: Path, res: dict):
 def main():
     mode, songs, out = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     ids = sys.argv[4:] or list(BENCH)
+    if ids == ["long"]:
+        ids = list(LONG)
+    elif ids == ["all"]:
+        ids = list(BENCH) + list(LONG)
     rows = []
     for pid in ids:
         d, osu = find(songs, pid)
@@ -119,7 +158,8 @@ def main():
         o = out / pid
         if mode == "run":
             o.mkdir(parents=True, exist_ok=True)
-            r = subprocess.run([str(PY), str(APP / "auto_osu_bpm.py"), str(d / audio), "--out", str(o), "--no-preview", *os.environ.get("AT_ARGS", "").split()],
+            r = subprocess.run([str(PY), os.environ.get("AT_ENGINE") or str(APP / "auto_osu_bpm.py"), str(d / audio), "--out", str(o), "--no-preview", *os.environ.get("AT_ARGS", "").split(),
+                                *(["--cache-root", str(Path(os.environ["AT_CACHE"]) / pid / ".cache")] if os.environ.get("AT_CACHE") else [])],
                                capture_output=True, text=True, encoding="utf-8", errors="replace")
             print(pid, "exit", r.returncode, (r.stdout.strip().splitlines() or [""])[-1][:80] if r.returncode else "", flush=True)
             continue
@@ -128,12 +168,12 @@ def main():
             print("no result", pid); continue
         s = score_one(osu, json.loads(js[0].read_text(encoding="utf-8")))
         rows.append(s)
-        print(f"{BENCH.get(pid, pid)[:42]:42s} hit5 {s['hit5']:5.1%} hit10 {s['hit10']:5.1%} hit20 {s['hit20']:5.1%} "
+        print(f"{LABEL.get(pid, pid)[:42]:42s} hit5 {s['hit5']:5.1%} hit10 {s['hit10']:5.1%} hit20 {s['hit20']:5.1%} "
               f"med {s['med']:+6.1f} level {s['level']:4.2f} lines {s['lines']:4d}/{s['hlines']} "
-              f"| same-level hit10 {s['lv10']:5.1%} hit20 {s['lv20']:5.1%} | offset-corrected hit10 {s['oc10']:5.1%}")
+              f"| same-level hit10 {s['lv10']:5.1%} hit20 {s['lv20']:5.1%} | offset-corrected hit10 {s['oc10']:5.1%} any-level {s['al10']:5.1%}")
     if rows:
         k = lambda key: np.mean([r[key] for r in rows])
-        print(f"{'MEAN':42s} hit5 {k('hit5'):5.1%} hit10 {k('hit10'):5.1%} hit20 {k('hit20'):5.1%} same-level hit10 {k('lv10'):5.1%} hit20 {k('lv20'):5.1%} offset-corrected hit10 {k('oc10'):5.1%} "
+        print(f"{'MEAN':42s} hit5 {k('hit5'):5.1%} hit10 {k('hit10'):5.1%} hit20 {k('hit20'):5.1%} same-level hit10 {k('lv10'):5.1%} hit20 {k('lv20'):5.1%} offset-corrected hit10 {k('oc10'):5.1%} any-level {k('al10'):5.1%} "
               f"med {np.nanmedian([r['med'] for r in rows]):+6.1f}")
 
 

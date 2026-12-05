@@ -37,6 +37,12 @@ import numpy as np
 import soundfile as sf
 
 SR = 44100
+# guide v5 (defaults chosen on the benchmarks, see HANDOFF "Tried and dropped")
+DEMUCS_BYPASS_RATIO = 0.75  # drum stem less spiky than this x the mix -> Demucs smeared it, use the mix
+SEL_WINDOW_S = 4.0          # --select window: window length
+SEL_W_AI = 0.6              # --select window: weight of tracker confidence (rest: physical transient score)
+DSP_CONF = 0.45             # --select window: below this tracker confidence the zero-AI fallback may take over
+SEL_BONUS = 0.02            # --select window: score bonus of the reference tracking (guide: 0.02)
 
 
 # --------------------------------------------------------------------------- audio io
@@ -253,6 +259,171 @@ def track_level(bpm_normal: float, bpm_other: float) -> float:
     if bpm_normal <= 0 or bpm_other <= 0:
         return 1.0
     return min((0.5, 1.0, 2.0), key=lambda x: abs(np.log(bpm_other / bpm_normal / x)))
+
+
+def double_speed(y: np.ndarray) -> tuple[np.ndarray, int]:
+    """The song at 2x speed, same pitch (guide v5's 2.0x pass): a 35-70 BPM doom riff or slow breakdown
+    lands at 70-140 BPM, inside the range Beat This! was trained on. Beat times x2 map back."""
+    import librosa
+    y22 = librosa.resample(y, orig_sr=SR, target_sr=SR // 2)
+    return librosa.effects.time_stretch(y22, rate=2.0).astype(np.float32), SR // 2
+
+
+def transient_sharpness(y: np.ndarray) -> float:
+    """Peak / mean onset strength (99th percentile over the mean): how spiky the attacks are."""
+    import librosa
+    env = librosa.onset.onset_strength(y=y, sr=SR)
+    return float(np.percentile(env, 99)) / (float(np.mean(env)) + 1e-6)
+
+
+def demucs_smeared(mix: np.ndarray, drums: np.ndarray, ratio: float = DEMUCS_BYPASS_RATIO) -> tuple[bool, float, float]:
+    """Guide v5's smart Demucs bypass: on chiptune / synth-only / drumless songs Demucs can smear or erase
+    the attacks; then the drum stem is less spiky than the mix itself and is not used."""
+    sd, sm = transient_sharpness(drums), transient_sharpness(mix)
+    return sd < ratio * sm, sd, sm
+
+
+def abs_blend(mix: np.ndarray, drums: np.ndarray, floor_db: float = -30.0):
+    """Guide v5's blend: 80% drums + 20% mix where the drum stem is louder than floor_db (absolute dBFS,
+    0.5 s frames), fading to 100% mix over 10 dB. Opt-in (--blend abs): an absolute floor drops quiet
+    drummed passages of a quiet master back to the mix; the default blend uses the drums' share."""
+    n = min(len(mix), len(drums))
+    mix, drums = mix[:n], drums[:n]
+    hop, frame = SR // 4, SR // 2
+    nfr = n // hop + 1
+    w = np.clip((frame_db(drums, hop, frame, nfr) - floor_db) / 10.0, 0.0, 1.0)
+    wt = np.interp(np.arange(n) / hop, np.arange(nfr), w).astype(np.float32)
+    return (0.8 * wt * drums + (1 - 0.8 * wt) * mix).astype(np.float32), wt
+
+
+def multiband_env(y: np.ndarray, hop: int = 256):
+    """Guide v5's pure-math 4-band onset envelope (sub / low-mid / high-mid / high), each band scaled
+    by its own 95th percentile, so a kick, a snare crack and a chiptune lead all count. No AI."""
+    import librosa
+    from scipy.signal import butter, sosfiltfilt
+    tot = None
+    bands = [(30, 150), (150, 600), (600, 2500), (2500, 8000)]
+    for lo, hi in bands:
+        sos = butter(4, [lo, hi], btype="bandpass", fs=SR, output="sos")
+        e = librosa.onset.onset_strength(y=sosfiltfilt(sos, y).astype(np.float32), sr=SR, hop_length=hop)
+        p95 = float(np.percentile(e, 95))
+        if p95 > 1e-6:
+            e = np.clip(e / p95, 0.0, 2.0)
+        tot = e if tot is None else tot + e
+    tot = tot / len(bands)
+    return tot.astype(np.float32), np.arange(len(tot)) * hop / SR
+
+
+def phys_score(bw: np.ndarray, env: np.ndarray, et: np.ndarray, t0: float, t1: float, tol: float = 0.025) -> float:
+    """Guide v5's physical transient score: how strongly beats land on real onsets in [t0, t1)
+    (0 = beats in empty space, 1 = on the window's strongest attacks)."""
+    if len(bw) < 2:
+        return 0.0
+    i0, i1 = np.searchsorted(et, [t0, t1])
+    if i1 <= i0:
+        return 0.0
+    ref = float(np.percentile(env[i0:i1], 95))
+    if ref < 1e-6:
+        return 0.0
+    lo = np.searchsorted(et, bw - tol)
+    hi = np.searchsorted(et, bw + tol, side="right")
+    hits = [float(env[a:b].max()) if b > a else 0.0 for a, b in zip(lo, hi)]
+    return float(np.clip(np.mean(hits) / ref, 0.0, 1.0))
+
+
+def to_level(sb, sm, ratio: float):
+    """Beats sb (downbeat mask sm) of a tracking that counts 1/ratio as fast as the reference, brought to
+    the reference's count: ratio 2 -> plus the midpoints, 0.5 -> every other beat (the downbeat parity).
+    Also returns which beats are the tracking's own (not inserted midpoints)."""
+    sb, sm = np.asarray(sb, float), np.asarray(sm, bool)
+    if len(sb) < 2:
+        return sb, sm, np.ones(len(sb), bool)
+    if ratio > 1.5:
+        ok = np.diff(sb) < 1.5
+        mids = ((sb[:-1] + sb[1:]) / 2)[ok]
+        b = np.concatenate([sb, mids]); m = np.concatenate([sm, np.zeros(len(mids), bool)])
+        own = np.concatenate([np.ones(len(sb), bool), np.zeros(len(mids), bool)])
+        o = np.argsort(b)
+        return b[o], m[o], own[o]
+    if ratio < 0.75:
+        par = 0 if sm[0::2].sum() >= sm[1::2].sum() else 1
+        return sb[par::2], sm[par::2], np.ones(len(sb[par::2]), bool)
+    return sb, sm, np.ones(len(sb), bool)
+
+
+def window_select(cands, env, et, dur: float, win: float = SEL_WINDOW_S, w_ai: float = SEL_W_AI,
+                  base_bonus: float = 0.02, dsp_thresh: float = DSP_CONF, dsp: bool = True, log=print):
+    """Guide v5's universal hybrid tracker: per `win`-second window keep the tracking whose beats score
+    best on w_ai x tracker confidence + (1 - w_ai) x physical transient alignment (so a confidently wrong
+    pass can't win), the first candidate (the reference) getting a small bonus. All candidates are first
+    brought to the reference's count (to_level), so switching passes never changes the BPM level.
+    Where even the best tracking is unsure (< dsp_thresh) and there is sound, a zero-AI
+    librosa.beat.beat_track on the 4-band onset envelope takes over if it lands better on real attacks.
+    cands: list of (name, beats, downbeat mask, beat probability per frame or None, frame dt, ratio).
+    Returns (beats, mask, {name: windows won})."""
+    import librosa
+    prepared = []
+    for name, b, m, conf, dt, ratio in cands:
+        cb = beat_confidence(b, conf, dt) if conf is not None else np.ones(len(b))
+        lb, lm, own = to_level(b, m, ratio)
+        # the confidence of a tracking's own beats; inserted midpoints carry none of their own
+        lc = np.interp(lb, b, cb) if len(b) else np.zeros(len(lb))
+        prepared.append((name, lb, lm, lc, own))
+    ref_b = prepared[0][1]
+    ibi = float(np.median(np.diff(ref_b))) if len(ref_b) > 2 else 0.5
+    env_mean = float(env.mean()) + 1e-9
+    wins = {p[0]: 0 for p in prepared}
+    wins["dsp"] = 0
+    out_b, out_m, out_c = [], [], []
+    t = 0.0
+    while t < dur:
+        t1 = t + win
+        best, best_ai, best_score = None, 0.0, -1.0
+        for k, (name, lb, lm, lc, own) in enumerate(prepared):
+            sel = (lb >= t) & (lb < t1)
+            if sel.sum() < 2:
+                continue
+            o = sel & own
+            ai = float(lc[o].mean()) if o.any() else 0.0
+            ph = phys_score(lb[sel], env, et, t, t1)
+            score = w_ai * ai + (1 - w_ai) * ph + (base_bonus if k == 0 else 0.0)
+            if score > best_score:
+                best, best_ai, best_score = (name, lb[sel], lm[sel], lc[sel]), ai, score
+        if dsp and best_ai < dsp_thresh:
+            i0, i1 = np.searchsorted(et, [max(0.0, t - 2.0), min(dur, t1 + 2.0)])
+            w0, w1 = np.searchsorted(et, [t, t1])
+            if i1 - i0 > 16 and w1 > w0 and float(env[w0:w1].mean()) > 0.25 * env_mean:
+                _, fr = librosa.beat.beat_track(onset_envelope=env[i0:i1], sr=SR, hop_length=int(round((et[1] - et[0]) * SR)),
+                                                units="frames", trim=False)
+                db_ = et[i0] + np.asarray(fr, int) * (et[1] - et[0])
+                if len(db_) > 2:  # bring librosa's own tempo to the reference's count
+                    r = float(np.median(np.diff(db_))) / ibi
+                    lvl = min((0.5, 1.0, 2.0), key=lambda x: abs(np.log(max(r, 1e-6) / x)))
+                    db_, dm_, _ = to_level(db_, np.zeros(len(db_), bool), lvl)
+                    dw = db_[(db_ >= t) & (db_ < t1)]
+                    if len(dw) >= 2:
+                        ph = phys_score(dw, env, et, t, t1)
+                        if ph > best_score:
+                            best, best_score = ("dsp", dw, np.zeros(len(dw), bool), np.full(len(dw), ph)), ph
+        if best is not None:
+            wins[best[0]] += 1
+            out_b.append(best[1]); out_m.append(best[2]); out_c.append(best[3])
+        t = t1
+    if not out_b:
+        return prepared[0][1], prepared[0][2], wins
+    b = np.concatenate(out_b); m = np.concatenate(out_m); c = np.concatenate(out_c)
+    o = np.argsort(b, kind="stable")
+    b, m, c = b[o], m[o], c[o]
+    # window edges: two passes can each keep a beat a few ms apart -> keep the more confident one
+    gap = min(0.12, 0.45 * ibi)
+    keep_b, keep_m, keep_c = [b[0]], [m[0]], [c[0]]
+    for x, y_, z in zip(b[1:], m[1:], c[1:]):
+        if x - keep_b[-1] < gap:
+            if z > keep_c[-1]:
+                keep_b[-1], keep_m[-1], keep_c[-1] = x, y_, z
+        else:
+            keep_b.append(x); keep_m.append(y_); keep_c.append(z)
+    return np.array(keep_b), np.array(keep_m, bool), wins
 
 
 def strip_cymbals(drums: np.ndarray) -> np.ndarray:
@@ -742,10 +913,15 @@ def steady_segment(t, snapped, is_db, tol, force, skip_lead, meter_default, mete
     return [g]
 
 
-def merge_steady(segs, t_ms, snapped, tol):
+def merge_steady(segs, t_ms, snapped, tol, strict=True, max_out=0.05, nice=False, check_tol=None):
     """Live segmentation splits whenever a beat strays past the limit, which on real recordings is
     often just detection jitter. Join neighbouring red lines whenever one steady tempo explains
-    all their beats (same test as the steady check), and refit the joined line."""
+    all their beats (same test as the steady check), and refit the joined line.
+    strict=False (the step-tempo pass): a click-tracked song with tempo steps, timed with a live
+    drift limit, comes out as dozens of lines following the snap noise (kick here, snare there) and
+    slowly drifts off the click. Joined when one tempo explains 70% of the beats and their 9-beat
+    running error stays within 1.5x the limit (a live drummer's drift doesn't), then rounded to a
+    nice BPM when that fits as well (studio tempo maps use 162 / 153.45, not 161.96)."""
     i = 0
     while i < len(segs) - 1:
         a, b = segs[i], segs[i + 1]
@@ -755,11 +931,19 @@ def merge_steady(segs, t_ms, snapped, tol):
         lo, hi = a.start_beat, b.start_beat + b.n
         if True:
             t, sn = t_ms[lo:hi + 1], snapped[lo:hi + 1]
-            fit = steady_fit(t, sn, tol, max_out=0.05, strict=True) if sn.sum() >= 8 else None
+            fit = steady_fit(t, sn, tol, max_out=max_out, strict=strict, check_tol=check_tol) if sn.sum() >= 8 else None
             if fit is None:
                 i += 1
                 continue
             L, c, k, inl = fit
+            if nice:
+                base90 = np.percentile(np.abs(t[inl] - (c + k[inl] * L)), 90)
+                for step in (1.0, 0.5, 0.25, 0.05, 0.01):
+                    Lc = 60000.0 / (round(60000.0 / L / step) * step)
+                    cc = float(np.median(t[inl] - k[inl] * Lc))
+                    if np.percentile(np.abs(t[inl] - (cc + k[inl] * Lc)), 90) <= base90 + 0.5:
+                        L, c = Lc, cc
+                        break
             T0 = int(round(c + k[0] * L))
             err = float(np.percentile(np.abs(t[inl] - (c + k[inl] * L)), 95))
             segs[i] = Segment(lo, hi - lo, T0, L, a.meter, a.on_downbeat, round(err, 2))
@@ -873,7 +1057,7 @@ def robust_segments(t, is_db, snapped, tv, tol, meter_fixed, min_beats, nice=Tru
     return segs
 
 
-def build_segments(t_ms, mask, snapped, tolv, drift, mode, meter_fixed, min_beats, nice, robust=True):
+def build_segments(t_ms, mask, snapped, tolv, drift, mode, meter_fixed, min_beats, nice, robust=True, steps=False):
     """Islands first; per island a single steady red line (if it fits or is forced),
     otherwise greedy drift segmentation."""
     segs, kinds = [], []
@@ -1451,17 +1635,22 @@ def write_preview(path: Path, mix: np.ndarray, grid, offset_ms: int):
 
 # --------------------------------------------------------------------------- saved timings
 # Bump when the timing algorithm changes, so old saved timings aren't reused with new code.
-TIMING_VERSION = "2026-12-05n"
+TIMING_VERSION = "2026-12-06a"
 # --speed auto: use half-speed tracking when it needs < 85% of the red lines per minute and its share
 # of beats snapped to a drum hit drops by < 0.12 (tuned on 8 owner maps + 14 bench maps + 3 synthetic tracks)
 HALF_LPM_RATIO, HALF_SNAP_DROP = 0.85, 0.12
 TRACK_PAD_S = 0.0  # silence put in front of the song for the beat tracker (2 s: guide's cold-start fix;
                    # benchmarked: Native Construct +20 but Painkiller -9, Lorna Shore -11 -> off by default)
 CONF_LOW = 0.65  # radar: runs of 6+ beats under this tracker confidence are flagged
+BPM_JUMP = 0.18  # radar: tempo change between two longer red lines worth a look (guide v5)
 # settings that change the timing itself; offset / osu! sync / BPM fix / sampleset are applied on top
 TIMING_SETTINGS = ("drift", "mode", "meter", "no_octave_fix", "no_intro_fix", "silence_db", "min_seg_beats", "no_demucs",
                    "track_on", "no_snap", "snap_window", "snap_latency", "no_clean", "exact_bpm", "checkpoint",
-                   "strict_lines", "mp3_to_ogg", "speed", "metal_filter", "track_pad")
+                   "strict_lines", "mp3_to_ogg", "speed", "metal_filter", "track_pad", "select", "no_double_speed",
+                   "no_dsp_fallback", "no_demucs_bypass", "blend", "sel_window", "sel_w_ai", "dsp_conf", "steps", "sel_bonus", "steps_tol", "steps_out")
+STEPS_DEFAULT = True
+STEPS_TOL = 0.8  # step merge: running error limit = 1.5 x this x drift (1.0 merged a drifting synthetic section)
+SELECT_DEFAULT = "song"
 
 
 def audio_hash(p: Path) -> str:
@@ -1800,6 +1989,9 @@ def check_spots(segs, beats_s, snapped, main: float, drift: float, shift_ms: flo
                                                        f"(confidence {np.median(cb[i - run:i]):.2f})"))
             run = 0
     for i, g in enumerate(segs):
+        # guide v5: an abrupt tempo jump (> 18%) between two longer red lines - real or a wrong count
+        if i and g.n > 8 and segs[i - 1].n > 8 and abs(g.bpm / segs[i - 1].bpm - 1) > BPM_JUMP:
+            spots.append((g.time_ms, f"tempo jumps {segs[i - 1].bpm:.1f} -> {g.bpm:.1f} BPM"))
         if main > 0 and g.n <= 8 and abs(g.bpm / main - 1) > 0.04:
             spots.append((g.time_ms, f"short red line at {g.bpm:.1f} BPM (song is ~{main:.1f})"))
         elif g.max_err_ms > drift + 0.5:
@@ -1859,6 +2051,27 @@ def build_parser():
                     help="auto (default): track beats at normal speed and on the song slowed to 0.5x, and keep "
                          "the half-speed result when it times the song with clearly fewer red lines; "
                          "half / normal: force one")
+    ap.add_argument("--select", choices=["song", "window"], default=SELECT_DEFAULT,
+                    help="song: one tracking for the whole song (--speed); window: guide v5 - per 4 s window keep the "
+                         "tracking (normal / half / double speed) that scores best on confidence + real drum hits")
+    ap.add_argument("--no-double-speed", action="store_true",
+                    help="don't also track the song at 2x speed (guide v5's pass for slow 35-70 BPM parts)")
+    ap.add_argument("--no-dsp-fallback", action="store_true",
+                    help="--select window: never let the zero-AI librosa beat tracker take over unsure windows")
+    ap.add_argument("--no-demucs-bypass", action="store_true",
+                    help="always use the drum stem, even when it is less spiky than the mix (smeared by Demucs)")
+    ap.add_argument("--cache-root", type=Path, help=argparse.SUPPRESS)  # benchmarks: share drum stems / beat caches
+    ap.add_argument("--sel-window", type=float, default=SEL_WINDOW_S, help=argparse.SUPPRESS)  # tuning
+    ap.add_argument("--sel-w-ai", type=float, default=SEL_W_AI, help=argparse.SUPPRESS)
+    ap.add_argument("--dsp-conf", type=float, default=DSP_CONF, help=argparse.SUPPRESS)
+    ap.add_argument("--sel-bonus", type=float, default=SEL_BONUS, help=argparse.SUPPRESS)
+    ap.add_argument("--steps-tol", type=float, default=STEPS_TOL, help=argparse.SUPPRESS)
+    ap.add_argument("--steps-out", type=float, default=0.3, help=argparse.SUPPRESS)
+    ap.add_argument("--steps", action=argparse.BooleanOptionalAction, default=STEPS_DEFAULT,
+                    help="join red lines that one steady tempo explains within the snap noise (click-tracked "
+                         "songs with tempo steps)")
+    ap.add_argument("--blend", choices=["share", "abs"], default="share",
+                    help="share (default): drums count by their share of the mix; abs: guide v5's absolute -30 dB floor")
     ap.add_argument("--metal-filter", action="store_true",
                     help="track beats on kick + snare only (cymbal wash removed from the drum stem)")
     ap.add_argument("--no-snap", action="store_true", help="skip transient snapping")
@@ -1924,7 +2137,7 @@ def main(argv=None):
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     root = out_dir if a.next_to_song or a.out else out_dir.parent
-    work = root / ".cache" / f"{src.stem}_{file_key(src)}"
+    work = (a.cache_root or (root / ".cache")) / f"{src.stem}_{file_key(src)}"
     work.mkdir(parents=True, exist_ok=True)
     print(f"[out] {out_dir}")
     if out_dir != src.parent:
@@ -1963,14 +2176,21 @@ def main(argv=None):
             drums = load_mono(separate_drums(mix_wav, work, a.device))
             n = min(len(mix), len(drums))
             mix, drums = mix[:n], drums[:n]
-            blend, wt = adaptive_blend(mix, drums)
-            print(f"[blend] drums active in {100 * float((wt > 0.5).mean()):.0f}% of the song")
+            smeared, sd_, sm_ = (False, 0, 0) if a.no_demucs_bypass else demucs_smeared(mix, drums)
+            if smeared:
+                print(f"[demucs] the drum stem is less spiky than the mix ({sd_:.1f} vs {sm_:.1f}): Demucs smeared "
+                      f"the attacks (no real drums?) -> using the full mix only")
+                drums, use_demucs = None, False
+            else:
+                blend, wt = (abs_blend if a.blend == "abs" else adaptive_blend)(mix, drums)
+                print(f"[blend] drums active in {100 * float((wt > 0.5).mean()):.0f}% of the song")
 
         progress(55, "Tracking beats (Beat This!)")
         tracker = CachedTracker(a.device, a.checkpoint, work, a.track_pad)
         mode = a.track_on if use_demucs else "mix"
+        dbl = None
         if mode == "auto":
-            sig, name = blend, "blend"
+            sig, name = blend, ("blendabs" if a.blend == "abs" else "blend")
             if a.metal_filter:
                 sig, name = (0.8 * wt * strip_cymbals(drums) + (1 - 0.8 * wt) * mix).astype(np.float32), "metal"
             b, d = tracker(sig, name)
@@ -1989,6 +2209,43 @@ def main(argv=None):
                 half_cand = (bh, downbeat_mask(bh, dh), lv)
                 print(f"[beat_this] {name} at half speed: {len(bh)} beats, {len(dh)} downbeats"
                       f" (counts x{lv:g} the normal-speed beat)")
+            if a.select == "window" and not a.no_double_speed:
+                progress(68, "Tracking beats at double speed")
+                y_d, sr_d = double_speed(sig)
+                bd, dd = tracker(y_d, name + "_double", sr_d)
+                conf_src["double"] = (y_d, name + "_double", sr_d, 2.0)
+                bd, dd = bd * 2.0, dd * 2.0
+                lv2 = track_level(rough_bpm(b, d, mix), rough_bpm(bd, dd, mix))
+                dbl = (bd, downbeat_mask(bd, dd), lv2)
+                print(f"[beat_this] {name} at double speed: {len(bd)} beats (counts x{lv2:g} the normal-speed beat)")
+            if a.select == "window":
+                progress(70, "Choosing the best tracking per window")
+                env_mb, et_mb = multiband_env(mix)
+                passes = {"normal": (raw_n, raw_nm, 1.0)}
+                if half_cand is not None:
+                    passes["half"] = half_cand
+                if dbl is not None:
+                    passes["double"] = dbl
+                probs = {}
+                for k in passes:
+                    try:
+                        probs[k] = (tracker.confidence(*conf_src[k][:3]), 0.02 * conf_src[k][3])
+                    except Exception:
+                        probs[k] = (None, 0.02)
+
+                def merged(ref):
+                    rl = passes[ref][2]
+                    order = [ref] + [k for k in passes if k != ref]
+                    cands = [(k, passes[k][0], passes[k][1], probs[k][0], probs[k][1], rl / passes[k][2]) for k in order]
+                    mb, mm, won = window_select(cands, env_mb, et_mb, dur, win=a.sel_window, w_ai=a.sel_w_ai,
+                                                dsp_thresh=a.dsp_conf, dsp=not a.no_dsp_fallback, base_bonus=a.sel_bonus)
+                    print(f"[select] {ref}-count timing: windows won " + ", ".join(f"{k} {v}" for k, v in won.items() if v))
+                    return mb, mm
+                beats, mask = merged("normal")
+                raw_n, raw_nm = beats.copy(), mask.copy()
+                if half_cand is not None:
+                    hb_, hm_ = merged("half")
+                    half_cand = (hb_, hm_, half_cand[2])
         elif mode == "drums":
             b, d = tracker(drums, "drums")
             conf_src["normal"] = (drums, "drums", SR, 1.0)
@@ -2042,6 +2299,13 @@ def main(argv=None):
                 lv = track_level(song_bpm, h[5])
                 raw, level, used_half = hb.copy(), lv, True
                 segs, kinds, beats, mask, snapped, song_bpm = h
+        if a.steps and a.mode != "live":
+            # after the speed choice (it counts red lines per minute; joining first flipped it on Kardashev)
+            n0 = len(segs)
+            segs = merge_steady(segs, beats * 1000.0, snapped, a.drift, strict=False, max_out=a.steps_out,
+                                nice=not a.exact_bpm, check_tol=a.drift * a.steps_tol)
+            if len(segs) != n0:
+                print(f"[steps] {n0} -> {len(segs)} red lines: neighbours one steady tempo explains within the snap noise joined")
         src_c = conf_src.get("half" if used_half else "normal")
         if src_c is not None:
             try:

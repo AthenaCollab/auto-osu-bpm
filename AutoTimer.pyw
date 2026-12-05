@@ -191,6 +191,7 @@ class AutoTimer:
         self.demucs = tk.BooleanVar(value=c.get("demucs", True))
         self.preview = tk.BooleanVar(value=c.get("preview", True))
         self.half = tk.BooleanVar(value=c.get("half_speed_auto", True))
+        self.winsel = tk.BooleanVar(value=c.get("window_select", False))
 
         def row_(i, label, widget, hint=None):
             ttk.Label(st, text=label).grid(row=i, column=0, sticky="w", pady=4)
@@ -215,6 +216,8 @@ class AutoTimer:
         ttk.Checkbutton(st, text="Drum separation (Demucs) - slower, much better", variable=self.demucs).grid(row=7, column=0, columnspan=2, sticky="w")
         ttk.Checkbutton(st, text="Make click-track preview", variable=self.preview).grid(row=8, column=0, columnspan=2, sticky="w")
         ttk.Checkbutton(st, text="Also try half-speed beat tracking and keep the better one (fast metal) - recommended", variable=self.half).grid(row=9, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(st, text="Experimental: pick the best tracking per 4 s (normal / half / double speed) - "
+                                 "helps some songs, worse on average", variable=self.winsel).grid(row=10, column=0, columnspan=2, sticky="w")
 
 
         # ---------------- right: progress + results
@@ -411,6 +414,8 @@ class AutoTimer:
         if not self.preview.get():
             a.append("--no-preview")
         a += ["--speed", "auto" if self.half.get() else "normal"]
+        if self.winsel.get() and self.half.get():
+            a += ["--select", "window"]
         if self.retime.get():
             a.append("--retime")
         if self.write_osu.get() and self.osu_var.get() and len(self.files) == 1:
@@ -431,7 +436,7 @@ class AutoTimer:
             if not messagebox.askyesno("AutoTimer", "Several songs are queued, so nothing will be written into the .osu.\n"
                                                     "Use 'Write into .osu' after picking a song's result. Continue?"):
                 return
-        self.cfg.update(half_speed_auto=self.half.get(), out_root=self.out_root.get(), mode=self.mode.get(), drift=round(self.drift.get(), 1), offset=self.offset.get(),
+        self.cfg.update(half_speed_auto=self.half.get(), window_select=self.winsel.get(), out_root=self.out_root.get(), mode=self.mode.get(), drift=round(self.drift.get(), 1), offset=self.offset.get(),
                         meter=self.meter.get(), mult=self.mult.get(), octave=self.octave.get(),
                         demucs=self.demucs.get(), preview=self.preview.get())
         save_cfg(self.cfg)

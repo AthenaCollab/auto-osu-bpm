@@ -183,6 +183,22 @@ stems already cached are kept), `--cpu` for bit-for-bit identical runs, and `--t
 of the song for the tracker; the guide's 2 s is off by default — Native Construct +20 but Painkiller −9 and
 Lorna Shore −11 points).
 
+**Guide v5 + long songs (Dec 2026).** New test set: 8 long songs (7–12 min, mapped with live timing by other
+mappers). They were much worse than short songs: 43.5% of beats within 10 ms vs 75%. Two causes:
+(1) the tracker often counts a different beat than the mapper — 2:3 or 3:4 (a dotted / triplet pulse), which
+BPM fix ×2 / ×0.5 can't change; (2) click-tracked songs with tempo steps came out as 100+ red lines following
+the snap noise. New: a **step merge** (default) joins neighbouring red lines one steady tempo explains within
+the snap noise, rounded to a nice BPM: 27% fewer red lines on your maps (77 → 59), your maps 64.7 → 65.4%,
+other mappers' maps 75.2 → 74.4% (offset-corrected) / 78.3 → 79.0% (any BPM level), long songs 43.5 → 44.1%.
+From the guide: **Demucs bypass** (default; when the drum stem is less spiky than the mix — chiptune, synth,
+no drums — the mix is used: the drumless test track went from double BPM ~10 ms off to 1 ms; never triggers
+on the 30 drummed test songs), a **2× speed pass**, **per-4-s window selection** between normal / half /
+double-speed tracking by 60% tracker confidence + 40% physical 4-band transient score, the **zero-AI DSP
+fallback** (librosa beat tracker where the AI is unsure), the **−30 dB blend** (`--blend abs`) and a radar
+flag for tempo jumps > 18% (default). Window selection made the long songs better (43.5 → 49.4%) but the
+14 other maps worse (75.2 → 68.1%; Nile 100 → 68% from the DSP fallback); tuned variants stayed at or
+below the default → opt-in only: `--select window` (app: *Experimental* checkbox), `--no-dsp-fallback`.
+
 **Real-song benchmark** (`tests/bench.py run|score <osu Songs folder> <out>`, extra engine options via `AT_ARGS`): 14 maps timed by other mappers
 (pop, electronic, indie rock, tech-death, live-drummer metal). `tests/offset_survey.py` measures the osu! sync
 on many steady maps; `tests/bench_scan.py` lists candidate maps. Results (Dec 2026):
