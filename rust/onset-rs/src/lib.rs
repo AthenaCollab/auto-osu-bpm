@@ -289,6 +289,58 @@ fn time_stretch<'py>(py: Python<'py>, y: &Bound<'py, PyBytes>, rate: f64) -> PyR
     Ok(bytes(py, &stretch(&y, rate)))
 }
 
+/// numpy's float32 `add.reduce` (pairwise, 8 accumulators, blocks of 128), started from 0.
+fn pairwise_sum(a: &[f32]) -> f32 {
+    let n = a.len();
+    if n < 8 {
+        return a.iter().fold(0f32, |r, &x| r + x);
+    }
+    if n <= 128 {
+        let mut r: [f32; 8] = a[..8].try_into().expect("8 items");
+        let full = n - n % 8;
+        for blk in a[8..full].as_chunks::<8>().0 {
+            for (acc, &x) in r.iter_mut().zip(blk) {
+                *acc += x;
+            }
+        }
+        let res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        return a[full..].iter().fold(res, |s, &x| s + x);
+    }
+    let mut n2 = n / 2;
+    n2 -= n2 % 8;
+    pairwise_sum(&a[..n2]) + pairwise_sum(&a[n2..])
+}
+
+/// `np.mean(pad[i * hop:i * hop + frame] ** 2)` for i < nfr, pad = y with frame / 2 zeros on each side.
+fn frame_power(y: &[f32], hop: usize, frame: usize, nfr: usize) -> Vec<f32> {
+    let h = frame / 2;
+    let mut pad = vec![0f32; y.len() + 2 * h];
+    pad[h..h + y.len()].iter_mut().zip(y).for_each(|(p, &v)| *p = v * v);
+    (0..nfr)
+        .map(|i| {
+            let a = (i * hop).min(pad.len());
+            let s = &pad[a..(a + frame).min(pad.len())];
+            if s.is_empty() { f32::NAN } else { (0f32 + pairwise_sum(s)) / s.len() as f32 }
+        })
+        .collect()
+}
+
+/// Mean energy per frame (float32 bytes), exactly as the engine's `frame_db` computes it with numpy.
+#[pyfunction]
+fn frame_energy<'py>(
+    py: Python<'py>,
+    y: &Bound<'py, PyBytes>,
+    hop: usize,
+    frame: usize,
+    nfr: usize,
+) -> PyResult<Bound<'py, PyBytes>> {
+    if hop == 0 || frame == 0 {
+        return Err(PyValueError::new_err("hop and frame must be positive"));
+    }
+    let y = floats(y.as_bytes())?;
+    Ok(bytes(py, &frame_power(&y, hop, frame, nfr)))
+}
+
 /// Onset strength of float32 audio at 44.1 kHz, one value per `hop` samples (float32 bytes).
 /// Defaults: the engine's Snapper; librosa's own defaults are n_fft=2048, n_mels=128, fmax=22050.
 #[pyfunction]
@@ -329,5 +381,6 @@ fn onset_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(onset_strength, m)?)?;
     m.add_function(wrap_pyfunction!(attack_envelope, m)?)?;
     m.add_function(wrap_pyfunction!(time_stretch, m)?)?;
+    m.add_function(wrap_pyfunction!(frame_energy, m)?)?;
     Ok(())
 }

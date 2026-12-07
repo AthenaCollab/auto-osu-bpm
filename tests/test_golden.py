@@ -101,12 +101,21 @@ def test_rust_envelopes_match_librosa(name, tmp_path, monkeypatch):
     """The Rust onset strength / attack envelope / time stretch (when built) equal librosa's / scipy's to float32 rounding."""
     pytest.importorskip("onset_rs")
     y = song(name, tmp_path)
-    rs = e.onset_env(y, 64)[0], e.attack_envelope(y), e.half_speed(y)[0], e.double_speed(y)[0]
+    dsp = lambda: (e.onset_env(y, 64)[0], e.attack_envelope(y), e.half_speed(y)[0], e.double_speed(y)[0],
+                   e.frame_db(y, e.SR // 4, e.SR // 2, len(y) // (e.SR // 4) + 1))
+    rs = dsp()
     monkeypatch.setattr(e, "_onset_rs", None)
-    py = e.onset_env(y, 64)[0], e.attack_envelope(y), e.half_speed(y)[0], e.double_speed(y)[0]
+    py = dsp()
     for r, p in zip(rs, py):
         assert r.dtype == p.dtype and r.shape == p.shape
         assert np.abs(r - p).max() <= 1e-6 * np.abs(p).max()
+    assert np.array_equal(rs[-1], py[-1])  # frame_db: numpy's own summation order, bit for bit
+
+
+def test_highpass_numbers_match_scipy():
+    from scipy.signal import butter, sosfilt_zi
+    sos = butter(2, 60, "highpass", fs=e.SR, output="sos")
+    assert e.HP_SOS == sos[0].tolist() and e.HP_ZI == sosfilt_zi(sos)[0].tolist()
 
 
 def regenerate():

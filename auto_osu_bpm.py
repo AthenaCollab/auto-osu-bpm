@@ -586,8 +586,12 @@ def adaptive_blend(mix: np.ndarray, drums: np.ndarray):
 
 
 def frame_db(y, hop, frame, nfr):
-    pad = np.pad(y, (frame // 2, frame // 2))
-    return 20 * np.log10(np.sqrt(np.array([np.mean(pad[i * hop:i * hop + frame] ** 2) for i in range(nfr)]) + 1e-12))
+    if _onset_rs is not None and y.dtype == np.float32:  # the same float32 means, numpy's summation order
+        ms = np.frombuffer(_onset_rs.frame_energy(np.ascontiguousarray(y).tobytes(), hop, frame, nfr), np.float32)
+    else:
+        pad = np.pad(y, (frame // 2, frame // 2))
+        ms = np.array([np.mean(pad[i * hop:i * hop + frame] ** 2) for i in range(nfr)])
+    return 20 * np.log10(np.sqrt(ms + 1e-12))
 
 
 def silence_gate(b, m, y, thresh_db: float):
@@ -840,16 +844,19 @@ def onset_env(y: np.ndarray, hop: int):
     return env, t
 
 
+# scipy.signal butter(2, 60, "highpass", fs=SR, output="sos")[0] and sosfilt_zi of it (tests check them)
+HP_SOS = [0.9939734938207145, -1.987946987641429, 0.9939734938207145, 1.0, -1.9879106685349313, 0.9879833067479279]
+HP_ZI = [-0.9939734938208806, 0.9939734938208786]
+
+
 def attack_envelope(y: np.ndarray):
     """~0.5 ms log energy envelope of the high-passed signal, for sample-accurate attack times."""
-    from scipy.signal import butter, sosfilt_zi, sosfiltfilt
-    sos = butter(2, 60, "highpass", fs=SR, output="sos")
     k = int(0.0005 * SR)
-    if _onset_rs is not None:
-        out = _onset_rs.attack_envelope(np.ascontiguousarray(y, np.float32).tobytes(), sos[0].tolist(),
-                                        sosfilt_zi(sos)[0].tolist(), k)
+    if _onset_rs is not None:  # no scipy.signal import (~1 s): HP_SOS / HP_ZI are its numbers
+        out = _onset_rs.attack_envelope(np.ascontiguousarray(y, np.float32).tobytes(), HP_SOS, HP_ZI, k)
         return np.frombuffer(out, np.float32)
-    hp = sosfiltfilt(sos, y)
+    from scipy.signal import butter, sosfiltfilt
+    hp = sosfiltfilt(butter(2, 60, "highpass", fs=SR, output="sos"), y)
     return np.convolve(hp * hp, np.ones(k) / k, mode="same").astype(np.float32)
 
 
