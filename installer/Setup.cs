@@ -8,7 +8,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("AutoTimer Setup")]
 [assembly: AssemblyProduct("AutoTimer")]
 [assembly: AssemblyDescription("Installs AutoTimer, automatic osu! timing")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
 
 class Setup
 {
