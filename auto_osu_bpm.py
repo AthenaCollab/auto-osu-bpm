@@ -198,18 +198,32 @@ class BeatTracker:
         return beats[beats >= 0], downbeats[downbeats >= 0], prob.astype(np.float32)
 
 
+def checkpoint_id(c: str) -> str:
+    """The Beat This! model as a short tag for cache names: a built-in name (final0) as it is, a .ckpt file as
+    <file name>-<content hash>, so a retrained file under the same name never reuses old results."""
+    p = Path(c)
+    if p.suffix.lower() == ".ckpt" and p.is_file():
+        h = hashlib.sha1()
+        with open(p, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return f"{p.stem}-{h.hexdigest()[:10]}"
+    return c
+
+
 class CachedTracker:
     """Loads Beat This! only when a result isn't cached in the work folder (reruns skip the model)."""
     VERSION = 2  # unused: the cache file suffix is self.ver (set from pad_s in __init__)
 
     def __init__(self, device: str, checkpoint: str, work: Path, pad_s: float = 2.0):
         self.device, self.checkpoint, self.work, self.t = device, checkpoint, work, None
+        self.tag = checkpoint_id(checkpoint)
         self.pad_s = pad_s
         # v1 = no silence in front (older caches), v2 = 2 s, other paddings get their own file
         self.ver = "1" if pad_s == 0 else ("2" if pad_s == 2.0 else f"2p{pad_s:g}")
 
     def __call__(self, y: np.ndarray, name: str, sr: int = SR) -> tuple[np.ndarray, np.ndarray]:
-        p = self.work / f"beats_{name}_{self.checkpoint}_v{self.ver}.npz"
+        p = self.work / f"beats_{name}_{self.tag}_v{self.ver}.npz"
         if p.exists():
             z = np.load(p)
             print(f"[beat_this] using cached {name} beats")
@@ -223,7 +237,7 @@ class CachedTracker:
     def confidence(self, y: np.ndarray, name: str, sr: int = SR) -> np.ndarray:
         """The tracker's beat probability per 20 ms frame of this signal (cached with its beats; an
         older cache without it costs one extra model pass, the cached beats are kept as they are)."""
-        p = self.work / f"beats_{name}_{self.checkpoint}_v{self.ver}.npz"
+        p = self.work / f"beats_{name}_{self.tag}_v{self.ver}.npz"
         z = dict(np.load(p)) if p.exists() else {}
         if "p" in z:
             return z["p"].astype(np.float32)
@@ -1665,6 +1679,7 @@ def library_file(src: Path, a, root: Path) -> tuple[Path, dict]:
     """Where this song's timing for these settings is saved: <output root>/.timings/<audio>_<settings>.json"""
     settings = {k: getattr(a, k) for k in TIMING_SETTINGS}
     settings = {k: (str(v) if isinstance(v, Path) else v) for k, v in settings.items()}
+    settings["checkpoint"] = checkpoint_id(a.checkpoint)
     sig = hashlib.sha1(json.dumps([TIMING_VERSION, settings], sort_keys=True).encode()).hexdigest()[:10]
     return root / ".timings" / f"{audio_hash(src)[:16]}_{sig}.json", settings
 
@@ -2089,7 +2104,9 @@ def build_parser():
                          "2 = the guide's cold-start fix, better on some songs, worse on others)")
     ap.add_argument("--cpu", action="store_true",
                     help="run the AI models on the CPU only (slower; bit-for-bit identical results every run)")
-    ap.add_argument("--checkpoint", default="final0", help="Beat This! checkpoint (final0, small0, ...)")
+    ap.add_argument("--checkpoint", default="final0",
+                    help="Beat This! model: final0 (default), small0, ... or a .ckpt file, e.g. one fine-tuned on "
+                         "osu! maps with training/AutoTimer_finetune.ipynb")
     ap.add_argument("--sampleset", type=int, default=1)
     ap.add_argument("--volume", type=int, default=70)
     ap.add_argument("--no-preview", action="store_true", help="skip the click-track preview")
@@ -2124,6 +2141,10 @@ def main(argv=None):
         a.device = "cpu"
     if a.force_live:
         a.mode = "live"
+    if a.checkpoint.lower().endswith(".ckpt"):
+        if not Path(a.checkpoint).is_file():
+            sys.exit(f"Beat model file not found: {a.checkpoint}")
+        a.checkpoint = str(Path(a.checkpoint).resolve())
 
     src = a.audio.resolve()
     if not src.exists():

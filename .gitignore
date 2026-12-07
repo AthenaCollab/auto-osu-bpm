@@ -17,3 +17,6 @@ backups_before_*/
 *.flac
 tools/
 installer/dist/
+# Local beat models (trained on copyrighted songs: never commit)
+models/
+*.ckpt

@@ -192,6 +192,8 @@ class AutoTimer:
         self.preview = tk.BooleanVar(value=c.get("preview", True))
         self.half = tk.BooleanVar(value=c.get("half_speed_auto", True))
         self.winsel = tk.BooleanVar(value=c.get("window_select", False))
+        bm = c.get("beat_model", "")
+        self.beat_model = tk.StringVar(value=bm if bm and Path(bm).is_file() else "")
 
         def row_(i, label, widget, hint=None):
             ttk.Label(st, text=label).grid(row=i, column=0, sticky="w", pady=4)
@@ -218,6 +220,13 @@ class AutoTimer:
         ttk.Checkbutton(st, text="Also try half-speed beat tracking and keep the better one (fast metal) - recommended", variable=self.half).grid(row=9, column=0, columnspan=2, sticky="w")
         ttk.Checkbutton(st, text="Experimental: pick the best tracking per 4 s (normal / half / double speed) - "
                                  "helps some songs, worse on average", variable=self.winsel).grid(row=10, column=0, columnspan=2, sticky="w")
+        mframe = ttk.Frame(st)
+        self.model_lbl = ttk.Label(mframe, text="", width=22)
+        self.model_lbl.pack(side="left", fill="x", expand=True)
+        ttk.Button(mframe, text="Built-in", command=lambda: self._set_model("")).pack(side="right")
+        ttk.Button(mframe, text="Choose...", command=self.browse_model).pack(side="right", padx=(0, 4))
+        row_(11, "Beat model", mframe, "a .ckpt fine-tuned on osu! maps (training/ folder), or the built-in one")
+        self._set_model(self.beat_model.get())
 
 
         # ---------------- right: progress + results
@@ -416,6 +425,8 @@ class AutoTimer:
         a += ["--speed", "auto" if self.half.get() else "normal"]
         if self.winsel.get() and self.half.get():
             a += ["--select", "window"]
+        if self.beat_model.get():
+            a += ["--checkpoint", self.beat_model.get()]
         if self.retime.get():
             a.append("--retime")
         if self.write_osu.get() and self.osu_var.get() and len(self.files) == 1:
@@ -436,7 +447,7 @@ class AutoTimer:
             if not messagebox.askyesno("AutoTimer", "Several songs are queued, so nothing will be written into the .osu.\n"
                                                     "Use 'Write into .osu' after picking a song's result. Continue?"):
                 return
-        self.cfg.update(half_speed_auto=self.half.get(), window_select=self.winsel.get(), out_root=self.out_root.get(), mode=self.mode.get(), drift=round(self.drift.get(), 1), offset=self.offset.get(),
+        self.cfg.update(half_speed_auto=self.half.get(), window_select=self.winsel.get(), beat_model=self.beat_model.get(), out_root=self.out_root.get(), mode=self.mode.get(), drift=round(self.drift.get(), 1), offset=self.offset.get(),
                         meter=self.meter.get(), mult=self.mult.get(), octave=self.octave.get(),
                         demucs=self.demucs.get(), preview=self.preview.get())
         save_cfg(self.cfg)
@@ -665,6 +676,16 @@ class AutoTimer:
     def _out_text(self):
         p = self.out_root.get()
         self.out_label.config(text=p if len(p) < 60 else "…" + p[-58:])
+
+    def _set_model(self, path: str):
+        self.beat_model.set(path)
+        self.model_lbl.config(text=Path(path).name if path else "Built-in (Beat This! final0)")
+
+    def browse_model(self):
+        p = self._ask(filedialog.askopenfilename, title="Choose a Beat This! model", filetypes=[("Beat model", "*.ckpt")],
+                      initialdir=str(Path(self.beat_model.get()).parent) if self.beat_model.get() else str(APP))
+        if p:
+            self._set_model(p)
 
     def browse_out(self):
         p = filedialog.askdirectory(title="Where should AutoTimer put its files?", initialdir=self.out_root.get())

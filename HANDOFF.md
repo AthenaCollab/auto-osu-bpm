@@ -78,6 +78,9 @@ auto-osu-bpm/
   HANDOFF.md             this file
   backups_before_metal/  copy of engine + README before the "robust segmentation" change (kept for reference)
   tests/                 generators, scorers, benchmarks, GUI drivers (§7)
+  training\              fine-tune Beat This! on osu! maps: export_osu_dataset.py (+ osudb.py) -> osu_beats.zip,
+                         AutoTimer_finetune.ipynb (Colab; built by make_notebook.py), README.md = steps.
+                         Result: a .ckpt for --checkpoint / the app's Beat model picker (cache tag = name + file hash)
   tests/out/, tests/bench_out/   test outputs (scratch, safe to delete)
 ```
 
@@ -448,3 +451,9 @@ Earlier (TIMING_VERSION 2026-12-05f):
     any-level metric, Demucs bypass, 2× pass + per-window selection + DSP fallback + `--blend abs` (opt-in:
     worse on average), tempo-jump radar flag, step merge (default), `--cache-root`, one-click installer
     earlier the same day. Backup before: git commit 46c9da8. TIMING_VERSION 2026-12-06a.
+17. "Train it on Google Colab Pro, prepare the data" → `training/`: osu! library exporter (labels from red lines
+    +20 ms, test maps excluded), Colab notebook (Demucs blend like the app, label check, fine-tune from final0),
+    `--checkpoint <file>.ckpt` + Beat model picker. Dry-run tested locally on 4 songs.
+    First Colab fine-tune (`autotimer_finetuned.ckpt`, 1,418 maps, best epoch) on the 22-map bench, offset-corrected
+    hit10: short 74.4 → 80.1%, long 44.0 → 48.8%, all 63.4 → 68.7% (simple 1-line songs slightly worse: Nile −11).
+    Used locally only (`models/`, git-ignored, app setting); public builds stay on final0 (trained on copyrighted songs).

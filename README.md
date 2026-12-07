@@ -62,6 +62,7 @@ section's tempo. They are also listed, in osu! editor time, in the result and th
 | Octave-jump protection | folds short half-time / double-time sections back to the main tempo |
 | Drum separation | Demucs drum stem — slower but much better on dense mixes |
 | Half-speed beat tracking | (on by default) also tracks the beats on the song slowed to 0.5×, and keeps that result when it times the song with clearly fewer red lines. Helps fast metal; costs one extra tracking pass |
+| Beat model | Built-in (Beat This! `final0`) or a `.ckpt` you fine-tuned on your own osu! maps (see [training/README.md](training/README.md)) |
 
 ## How it works
 FFmpeg decode (the song file is never changed) → Demucs drum stem →
