@@ -76,7 +76,7 @@ def test_output_text_matches_golden(name, tmp_path):
 
 @pytest.mark.parametrize("name", SONGS)
 def test_rust_red_lines_match_python(name, tmp_path, monkeypatch):
-    """The Rust red-line builder (when built: rust/redlines-rs/build-release.ps1) gives redlines.py's red lines."""
+    """The Rust red-line builder (when built: rust/build-release.ps1) gives redlines.py's red lines."""
     rs = pytest.importorskip("redlines_rs")
     import redlines
     calls = []
@@ -94,6 +94,19 @@ def test_rust_red_lines_match_python(name, tmp_path, monkeypatch):
                    {x: w[x] for x in ("start_beat", "n", "time_ms", "meter", "on_downbeat")}
             assert g["beat_len"] == pytest.approx(w["beat_len"], rel=1e-9)
             assert g["max_err_ms"] == pytest.approx(w["max_err_ms"], abs=0.011)
+
+
+@pytest.mark.parametrize("name", SONGS)
+def test_rust_envelopes_match_librosa(name, tmp_path, monkeypatch):
+    """The Rust onset strength / attack envelope (when built) equal librosa's / scipy's to float32 rounding."""
+    pytest.importorskip("onset_rs")
+    y = song(name, tmp_path)
+    rs = e.onset_env(y, 64)[0], e.attack_envelope(y)
+    monkeypatch.setattr(e, "_onset_rs", None)
+    py = e.onset_env(y, 64)[0], e.attack_envelope(y)
+    for r, p in zip(rs, py):
+        assert r.dtype == p.dtype and r.shape == p.shape
+        assert np.abs(r - p).max() <= 1e-6 * np.abs(p).max()
 
 
 def regenerate():

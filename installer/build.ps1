@@ -11,7 +11,7 @@ if ($LASTEXITCODE -ne 0) { throw "csc failed" }
 Set-Location (Split-Path $PSScriptRoot)
 git archive --format=zip -o "$dist\AutoTimer.zip" HEAD auto_osu_bpm.py redlines.py AutoTimer.pyw AutoTime.bat "Install AutoTimer.bat" setup.ps1 requirements.txt README.md LICENSE
 if ($LASTEXITCODE -ne 0) { throw "git archive failed" }
-# the Rust red-line builder (compiled, so not in git): redlines_rs\ next to the engine
-& (Join-Path (Get-Location) "rust\redlines-rs\build-release.ps1")
-Compress-Archive -Update -Path redlines_rs -DestinationPath "$dist\AutoTimer.zip"
+# the Rust parts (compiled, so not in git): redlines_rs\ and onset_rs.pyd next to the engine
+& (Join-Path (Get-Location) "rust\build-release.ps1")
+Compress-Archive -Update -Path redlines_rs, onset_rs.pyd -DestinationPath "$dist\AutoTimer.zip"
 Get-ChildItem $dist | Format-Table Name, Length

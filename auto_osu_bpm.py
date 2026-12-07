@@ -42,6 +42,10 @@ try:  # its Rust port (rust/redlines-rs, built into redlines_rs/): same red line
     from redlines_rs import red_lines as _red_lines_rs
 except ImportError:
     _red_lines_rs = None
+try:  # Rust onset / attack envelopes (rust/onset-rs, built as onset_rs.pyd): librosa's / scipy's to float32 rounding
+    import onset_rs as _onset_rs
+except ImportError:
+    _onset_rs = None
 
 if _red_lines_rs is not None:
     def build_segments(t_ms, mask, snapped, tolv, drift, mode, meter_fixed, min_beats, nice, robust=True):
@@ -813,18 +817,26 @@ def intro_fix(segs, t_ms, snapped, start_ms: float, drift: float, min_n: int = 1
 
 # --------------------------------------------------------------------------- transient snapping
 def onset_env(y: np.ndarray, hop: int):
-    import librosa
-    env = librosa.onset.onset_strength(y=y, sr=SR, hop_length=hop, n_fft=1024, n_mels=64,
-                                       fmax=16000, center=True)
+    if _onset_rs is not None:
+        env = np.frombuffer(_onset_rs.onset_strength(np.ascontiguousarray(y, np.float32).tobytes(), hop), np.float32).copy()
+    else:
+        import librosa
+        env = librosa.onset.onset_strength(y=y, sr=SR, hop_length=hop, n_fft=1024, n_mels=64,
+                                           fmax=16000, center=True)
     t = np.arange(len(env)) * hop / SR
     return env, t
 
 
 def attack_envelope(y: np.ndarray):
     """~0.5 ms log energy envelope of the high-passed signal, for sample-accurate attack times."""
-    from scipy.signal import butter, sosfiltfilt
-    hp = sosfiltfilt(butter(2, 60, "highpass", fs=SR, output="sos"), y)
+    from scipy.signal import butter, sosfilt_zi, sosfiltfilt
+    sos = butter(2, 60, "highpass", fs=SR, output="sos")
     k = int(0.0005 * SR)
+    if _onset_rs is not None:
+        out = _onset_rs.attack_envelope(np.ascontiguousarray(y, np.float32).tobytes(), sos[0].tolist(),
+                                        sosfilt_zi(sos)[0].tolist(), k)
+        return np.frombuffer(out, np.float32)
+    hp = sosfiltfilt(sos, y)
     return np.convolve(hp * hp, np.ones(k) / k, mode="same").astype(np.float32)
 
 
