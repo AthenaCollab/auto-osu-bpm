@@ -42,7 +42,7 @@ try:  # its Rust port (rust/redlines-rs, built into redlines_rs/): same red line
     from redlines_rs import red_lines as _red_lines_rs
 except ImportError:
     _red_lines_rs = None
-try:  # Rust onset / attack envelopes (rust/onset-rs, built as onset_rs.pyd): librosa's / scipy's to float32 rounding
+try:  # Rust onset / attack envelopes / time stretch (rust/onset-rs, built as onset_rs.pyd): librosa's / scipy's to float32 rounding
     import onset_rs as _onset_rs
 except ImportError:
     _onset_rs = None
@@ -270,9 +270,20 @@ def half_speed(y: np.ndarray) -> tuple[np.ndarray, int]:
     """The song at 0.5x speed, same pitch (22.05 kHz, what Beat This! runs at anyway). Beat This! was
     trained mostly on 60-200 BPM; a 220-270 BPM blast beat slowed down lands at 110-135, so the tracker
     counts the real beat instead of every other one (and stops hopping between on- and off-beat)."""
-    import librosa
-    y22 = librosa.resample(y, orig_sr=SR, target_sr=SR // 2)
-    return librosa.effects.time_stretch(y22, rate=0.5).astype(np.float32), SR // 2
+    return stretch_22k(y, 0.5)
+
+
+def stretch_22k(y: np.ndarray, rate: float) -> tuple[np.ndarray, int]:
+    """librosa.resample to 22.05 kHz + librosa.effects.time_stretch; the Rust time stretch when built."""
+    if _onset_rs is None:
+        import librosa
+        y22 = librosa.resample(y, orig_sr=SR, target_sr=SR // 2)
+        return librosa.effects.time_stretch(y22, rate=rate).astype(np.float32), SR // 2
+    import soxr  # what librosa.resample runs (same samples), without importing librosa
+    r = soxr.resample(y, SR, SR // 2, quality="soxr_hq")
+    y22 = np.zeros(int(np.ceil(len(y) * 0.5)), np.float32)
+    y22[:len(r)] = r[:len(y22)]
+    return np.frombuffer(_onset_rs.time_stretch(y22.tobytes(), rate), np.float32).copy(), SR // 2
 
 
 def rough_bpm(b: np.ndarray, d: np.ndarray, mix: np.ndarray) -> float:
@@ -296,9 +307,7 @@ def track_level(bpm_normal: float, bpm_other: float) -> float:
 def double_speed(y: np.ndarray) -> tuple[np.ndarray, int]:
     """The song at 2x speed, same pitch (guide v5's 2.0x pass): a 35-70 BPM doom riff or slow breakdown
     lands at 70-140 BPM, inside the range Beat This! was trained on. Beat times x2 map back."""
-    import librosa
-    y22 = librosa.resample(y, orig_sr=SR, target_sr=SR // 2)
-    return librosa.effects.time_stretch(y22, rate=2.0).astype(np.float32), SR // 2
+    return stretch_22k(y, 2.0)
 
 
 def transient_sharpness(y: np.ndarray) -> float:

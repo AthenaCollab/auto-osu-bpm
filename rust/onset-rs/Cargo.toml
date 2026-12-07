@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
-description = "Rust port of the engine's onset strength and attack envelope (librosa / scipy)"
+description = "Rust port of the engine's onset strength, attack envelope and time stretch (librosa / scipy)"
 
 [lib]
 name = "onset_rs"

@@ -1,8 +1,9 @@
-//! The engine's two per-signal envelopes, in Rust (`auto_osu_bpm.onset_env` / `attack_envelope`):
+//! The engine's signal processing in Rust (`auto_osu_bpm.onset_env` / `attack_envelope` / `stretch_22k`):
 //! - `onset_strength`: librosa `onset.onset_strength(sr=44100, n_fft=1024, n_mels=64, fmax=16000,
 //!   center=True)` - mel power spectrum in dB, positive frame-to-frame rise, mean over the bands;
 //! - `attack_envelope`: scipy `sosfiltfilt` (odd padding) of a 2nd-order high-pass, then the
-//!   mean energy over `k` samples (`np.convolve(.., mode="same")`).
+//!   mean energy over `k` samples (`np.convolve(.., mode="same")`);
+//! - `time_stretch`: librosa `effects.time_stretch` (STFT 2048 / 512, phase vocoder, ISTFT).
 //!
 //! Audio crosses as little-endian float32 bytes (`y.tobytes()`), results come back the same way
 //! (`np.frombuffer(.., np.float32)`). Each step follows the Python libraries' dtypes and order;
@@ -187,6 +188,116 @@ fn attack(y: &[f32], sos: &[f64; 6], zi: &[f64; 2], k: usize) -> PyResult<Vec<f3
     Ok(out)
 }
 
+const TS_FFT: usize = 2048;
+/// One STFT column as (|X|, angle), float32.
+type Column = (Vec<f32>, Vec<f32>);
+const TS_HOP: usize = 512;
+
+/// Hann window (periodic) of `n` points, as scipy computes it.
+fn hann_n(n: usize) -> Vec<f64> {
+    let fac = linspace(-std::f64::consts::PI, std::f64::consts::PI, n + 1);
+    fac[..n].iter().map(|&x| 0.5 + 0.5 * x.cos()).collect()
+}
+
+/// librosa `effects.time_stretch(y, rate=rate)` (n_fft 2048, hop 512): STFT -> `phase_vocoder` ->
+/// ISTFT of length `round(len / rate)`. Streams the frames instead of holding both spectrograms.
+fn stretch(y: &[f32], rate: f64) -> Vec<f32> {
+    let nb = TS_FFT / 2 + 1;
+    let w = hann_n(TS_FFT);
+    let mut planner = RealFftPlanner::<f64>::new();
+    let (fwd, inv) = (planner.plan_fft_forward(TS_FFT), planner.plan_fft_inverse(TS_FFT));
+    let n_in = 1 + y.len() / TS_HOP; // centred STFT frames
+    let length = (y.len() as f64 / rate).round_ties_even() as usize;
+    let n_steps = (n_in as f64 / rate).ceil() as usize; // np.arange(0, n_in, rate)
+    let n_out = n_steps.min((length + TS_FFT).div_ceil(TS_HOP));
+
+    // one STFT column as librosa stores it (complex64), kept as (|X|, angle) in float32
+    let (mut frame, mut spec) = (fwd.make_input_vec(), fwd.make_output_vec());
+    let mut column = |c: usize| -> Column {
+        if c >= n_in {
+            return (vec![0.0; nb], vec![0.0; nb]); // np.pad(..., (0, 2)) beyond the end
+        }
+        for (i, x) in frame.iter_mut().enumerate() {
+            let j = (c * TS_HOP + i).wrapping_sub(TS_FFT / 2);
+            *x = if j < y.len() { y[j] as f64 * w[i] } else { 0.0 };
+        }
+        fwd.process(&mut frame, &mut spec).expect("buffer sizes come from the plan");
+        spec.iter()
+            .map(|z| {
+                let (re, im) = (z.re as f32, z.im as f32);
+                (((re as f64).powi(2) + (im as f64).powi(2)).sqrt() as f32, im.atan2(re))
+            })
+            .unzip()
+    };
+    let val = 1.0 / (TS_FFT as f64 * (1.0 / (2.0 * std::f64::consts::PI)));
+    let phi: Vec<f64> = (0..nb).map(|k| TS_HOP as f64 * (k as f64 * val)).collect();
+    let two_pi = 2.0 * std::f64::consts::PI;
+
+    let mut out = vec![0f32; length];
+    let (mut ibuf, mut obuf) = (inv.make_input_vec(), inv.make_output_vec());
+    let mut cols: [(usize, Column); 2] = [(0, column(0)), (1, column(1))];
+    let mut acc: Vec<f32> = cols[0].1.1.clone(); // phase_acc = angle(D[:, 0])
+    for t in 0..n_out {
+        let step = t as f64 * rate;
+        let i0 = step as usize;
+        if cols[0].0 != i0 {
+            cols = if cols[1].0 == i0 {
+                let next = column(i0 + 1);
+                let [_, b] = cols;
+                [b, (i0 + 1, next)]
+            } else {
+                [(i0, column(i0)), (i0 + 1, column(i0 + 1))]
+            };
+        }
+        let alpha = step % 1.0;
+        let ((m0, a0), (m1, a1)) = (&cols[0].1, &cols[1].1);
+        for k in 0..nb {
+            let mag = (1.0 - alpha) * m0[k] as f64 + alpha * m1[k] as f64;
+            let (s, c) = acc[k].sin_cos(); // phasor: complex64(cos, sin) *= mag
+            ibuf[k] = realfft::num_complex::Complex::new((c as f64 * mag) as f32 as f64, (s as f64 * mag) as f32 as f64);
+            let mut d = (a1[k] - a0[k]) as f64 - phi[k];
+            d -= two_pi * (d / two_pi).round_ties_even();
+            acc[k] = (acc[k] as f64 + (phi[k] + d)) as f32;
+        }
+        ibuf[0].im = 0.0; // irfft ignores these
+        ibuf[nb - 1].im = 0.0;
+        inv.process(&mut ibuf, &mut obuf).expect("buffer sizes come from the plan");
+        // overlap-add into float32 at t * hop - n_fft / 2 (the centred start is cut)
+        for (i, &v) in obuf.iter().enumerate() {
+            let j = (t * TS_HOP + i).wrapping_sub(TS_FFT / 2);
+            if j < length {
+                let v = w[i] * (v / TS_FFT as f64) as f32 as f64; // irfft in float32, times the window
+                out[j] = (out[j] as f64 + v) as f32;
+            }
+        }
+    }
+    // window_sumsquare over n_out frames, from n_fft / 2, in float32
+    let mut wss = vec![0f32; TS_FFT + TS_HOP * (n_out.max(1) - 1)];
+    for f in 0..n_out {
+        for (i, wi) in w.iter().enumerate() {
+            let x = &mut wss[f * TS_HOP + i];
+            *x = (*x as f64 + wi * wi) as f32;
+        }
+    }
+    for (j, o) in out.iter_mut().enumerate() {
+        let s = wss.get(j + TS_FFT / 2).copied().unwrap_or(0.0);
+        if s > f32::MIN_POSITIVE {
+            *o /= s;
+        }
+    }
+    out
+}
+
+/// Time-stretched float32 audio (librosa `time_stretch`, same pitch; rate 0.5 = half speed).
+#[pyfunction]
+fn time_stretch<'py>(py: Python<'py>, y: &Bound<'py, PyBytes>, rate: f64) -> PyResult<Bound<'py, PyBytes>> {
+    if rate.is_nan() || rate <= 0.0 {
+        return Err(PyValueError::new_err("rate must be a positive number"));
+    }
+    let y = floats(y.as_bytes())?;
+    Ok(bytes(py, &stretch(&y, rate)))
+}
+
 /// Onset strength of float32 audio at 44.1 kHz, one value per `hop` samples (float32 bytes).
 #[pyfunction]
 fn onset_strength<'py>(py: Python<'py>, y: &Bound<'py, PyBytes>, hop: usize) -> PyResult<Bound<'py, PyBytes>> {
@@ -217,5 +328,6 @@ fn attack_envelope<'py>(
 fn onset_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(onset_strength, m)?)?;
     m.add_function(wrap_pyfunction!(attack_envelope, m)?)?;
+    m.add_function(wrap_pyfunction!(time_stretch, m)?)?;
     Ok(())
 }

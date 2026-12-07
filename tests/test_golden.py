@@ -98,12 +98,12 @@ def test_rust_red_lines_match_python(name, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("name", SONGS)
 def test_rust_envelopes_match_librosa(name, tmp_path, monkeypatch):
-    """The Rust onset strength / attack envelope (when built) equal librosa's / scipy's to float32 rounding."""
+    """The Rust onset strength / attack envelope / time stretch (when built) equal librosa's / scipy's to float32 rounding."""
     pytest.importorskip("onset_rs")
     y = song(name, tmp_path)
-    rs = e.onset_env(y, 64)[0], e.attack_envelope(y)
+    rs = e.onset_env(y, 64)[0], e.attack_envelope(y), e.half_speed(y)[0], e.double_speed(y)[0]
     monkeypatch.setattr(e, "_onset_rs", None)
-    py = e.onset_env(y, 64)[0], e.attack_envelope(y)
+    py = e.onset_env(y, 64)[0], e.attack_envelope(y), e.half_speed(y)[0], e.double_speed(y)[0]
     for r, p in zip(rs, py):
         assert r.dtype == p.dtype and r.shape == p.shape
         assert np.abs(r - p).max() <= 1e-6 * np.abs(p).max()
