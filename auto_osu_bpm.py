@@ -1944,7 +1944,7 @@ def tracked_to_timing(beats, mask, half_cand, mix, drums, a, dur):
     level = 1.0
     raw_n, raw_nm = beats.copy(), mask.copy()
     snappers = [Snapper(y) for y in (drums, mix) if y is not None]
-    ref_sn = Snapper(drums if drums is not None else mix)
+    ref_sn = snappers[0]  # the drum stem's (the mix's without one): same object, not built twice
     if half_cand is not None:
         # half-speed tracking often finds nothing in quiet / drumless intros and breaks, normal
         # speed sometimes misses a stretch the other gets: each fills the other's gaps
