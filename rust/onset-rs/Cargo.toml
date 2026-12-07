@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
-description = "Rust port of the engine's onset strength, attack envelope and time stretch (librosa / scipy)"
+description = "Rust port of the engine's signal processing (librosa / scipy) and its beat / red-line clean-up"
 
 [lib]
 name = "onset_rs"
@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
 realfft = "3.5"
+redlines-rs = { path = "../redlines-rs", default-features = false }  # its steady_fit / merge_steady / assign_meters
 
 [profile.release]
 lto = true

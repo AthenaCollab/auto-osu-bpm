@@ -36,7 +36,8 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from redlines import Segment, assign_meters, build_segments, merge_steady, steady_fit  # the red-line builder
+from redlines import Segment, build_segments, steady_fit  # the red-line builder
+from redlines import assign_meters as _assign_meters, merge_steady as _merge_steady
 
 try:  # its Rust port (rust/redlines-rs, built into redlines_rs/): same red lines, ~35x faster
     from redlines_rs import red_lines as _red_lines_rs
@@ -46,6 +47,40 @@ try:  # Rust onset / attack envelopes / time stretch (rust/onset-rs, built as on
     import onset_rs as _onset_rs
 except ImportError:
     _onset_rs = None
+_beats_rs = _onset_rs if hasattr(_onset_rs, "snap_beats") else None  # its beat clean-up / snapping: same beats
+_fl = lambda x: np.asarray(x, float).tolist()  # numpy -> lists for the Rust functions
+_bl = lambda x: np.asarray(x, bool).tolist()
+
+
+def _arrays(b, *flags):
+    """A Rust function's lists -> the numpy arrays the Python version returns (beats, then flag arrays)."""
+    return (np.array(b, float), *(np.array(f, bool) for f in flags))
+
+
+def _rows(segs):
+    """Red lines -> the tuples the Rust functions take (Segment's fields in order)."""
+    return [(int(g.start_beat), int(g.n), int(g.time_ms), float(g.beat_len), int(g.meter), bool(g.on_downbeat),
+             float(g.max_err_ms)) for g in segs]
+
+
+def _set_rows(segs, rows):
+    """A Rust function's red lines -> back into the caller's list (the Python versions edit it in place)."""
+    segs[:] = [Segment(*r) for r in rows]
+
+
+def merge_steady(segs, t_ms, snapped, tol, strict=True, max_out=0.05, nice=False, check_tol=None):
+    """redlines.merge_steady, in Rust when built."""
+    if _beats_rs is None:
+        return _merge_steady(segs, t_ms, snapped, tol, strict, max_out, nice, check_tol)
+    _set_rows(segs, _beats_rs.merge_steady(_rows(segs), _fl(t_ms), _bl(snapped), tol, strict, max_out, nice, check_tol))
+    return segs
+
+
+def assign_meters(segs, db_idx, meter_default, meter_fixed):
+    """redlines.assign_meters, in Rust when built."""
+    if _beats_rs is None:
+        return _assign_meters(segs, db_idx, meter_default, meter_fixed)
+    _set_rows(segs, _beats_rs.assign_meters(_rows(segs), np.asarray(db_idx, int).tolist(), meter_default, meter_fixed))
 
 if _red_lines_rs is not None:
     def build_segments(t_ms, mask, snapped, tolv, drift, mode, meter_fixed, min_beats, nice, robust=True):
@@ -521,9 +556,11 @@ def clean_beats(b: np.ndarray, m: np.ndarray, win: int = 9, sn: np.ndarray | Non
     Uses a running median of inter-beat intervals, so sustained tempo changes survive.
     `sn` (optional, e.g. the snapped flags) is carried along; inserted beats get False.
     Returns (beats, mask, sn)."""
-    from scipy.ndimage import median_filter
     if sn is None:
         sn = np.zeros(len(b), bool)
+    if _beats_rs is not None:
+        return _arrays(*_beats_rs.clean_beats(_fl(b), _bl(m), _bl(sn), win))
+    from scipy.ndimage import median_filter
     for _ in range(3):
         if len(b) < 4:
             break
@@ -603,6 +640,9 @@ def silence_gate(b, m, y, thresh_db: float):
     thresh_db = min(thresh_db, ref - 50.0)
     half = int(0.05 * SR)
     keep = np.ones(len(b), bool)
+    if _beats_rs is not None and y.dtype == np.float32:
+        keep = np.array(_beats_rs.silence_keep(_fl(b), y.tobytes(), float(thresh_db)), bool)
+        return b[keep], m[keep], int((~keep).sum())
     for i, t in enumerate(b):
         c = int(t * SR)
         seg = y[max(0, c - half):c + half]
@@ -613,9 +653,12 @@ def silence_gate(b, m, y, thresh_db: float):
 
 def octave_fix(b, m):
     """Runs of beats at ~2x or ~0.5x the song's main tempo are folded back to it."""
-    from scipy.ndimage import median_filter
     if len(b) < 16:
         return b, m, 0
+    if _beats_rs is not None:
+        nb, nm, changed = _beats_rs.octave_fix(_fl(b), _bl(m))
+        return *_arrays(nb, nm), changed
+    from scipy.ndimage import median_filter
     ibi = np.diff(b)
     o = np.argsort(ibi, kind="stable")
     cw = np.cumsum(ibi[o])
@@ -693,12 +736,16 @@ def first_run_start(b, n: int = 8, gap: float = 2.0) -> float:
     return float(b[st[0]]) if len(st) else float(b[0])
 
 
-def backfill_intro(b, m, env, et, start_s: float, win: float = 0.030, ratio: float = 0.25):
+def backfill_intro(b, m, sn, start_s: float, win: float = 0.030, ratio: float = 0.25):
     """The guide's backward intro extrapolation: where the music plays before the tracker's beats
     start (it can take seconds to lock on, or finds nothing in a soft intro), walk back from the
     first steady run of beats (8 in a row) at its tempo to where the audio starts, snapping each beat
     to the strongest full-mix onset within +-30 ms (if there is a real one) and continuing from it.
-    Stray beats before that run are replaced. Returns (beats, mask, number added)."""
+    Stray beats before that run are replaced (sn: the Snapper of that signal). Returns (beats, mask, number added)."""
+    if sn.rs is not None:
+        nb, nm, n = _beats_rs.backfill_intro(_fl(b), _bl(m), sn.rs, start_s, win, ratio)
+        return *_arrays(nb, nm), n
+    env, et = sn.env, sn.et
     if len(b) < 8:
         return b, m, 0
     run = np.convolve((np.diff(b) < 2.0).astype(int), np.ones(7, int), "valid")
@@ -726,12 +773,18 @@ def backfill_intro(b, m, env, et, start_s: float, win: float = 0.030, ratio: flo
             len(out))
 
 
+_last_start = [None, 0.0]  # (audio, its start): the same mix is asked several times per song
+
+
 def audio_start_ms(y: np.ndarray) -> float:
     """Where the music starts: first 50 ms frame within 40 dB of the song's loud parts."""
+    if _last_start[0] is y:
+        return _last_start[1]
     hop = int(0.05 * SR)
     db = frame_db(y, hop, hop, len(y) // hop + 1)
     on = np.nonzero(db > np.percentile(db, 95) - 40.0)[0]
-    return float(on[0] * hop / SR * 1000.0) if len(on) else 0.0
+    _last_start[:] = y, float(on[0] * hop / SR * 1000.0) if len(on) else 0.0
+    return _last_start[1]
 
 
 def intro_steady(segs, t_ms, snapped, drift: float, max_ms: float = 90000.0, near: float = 20.0, frac: float = 0.9) -> int:
@@ -741,6 +794,10 @@ def intro_steady(segs, t_ms, snapped, drift: float, max_ms: float = 90000.0, nea
     first 90 s) that a single tempo explains (index-free steady fit, jitter-tolerant drift checks,
     90% of beats within 20 ms - looser joined live-drummer drift on Painkiller)
     and replace it by one line. Returns the number of red lines replaced (0 = left alone)."""
+    if _beats_rs is not None:
+        rows, n = _beats_rs.intro_steady(_rows(segs), _fl(t_ms), _bl(snapped), drift, max_ms, near, frac)
+        _set_rows(segs, rows)
+        return n
     from math import isfinite
     if len(segs) < 3:
         return 0
@@ -782,6 +839,10 @@ def intro_fix(segs, t_ms, snapped, start_ms: float, drift: float, min_n: int = 1
     fit it (>= 80% within 12-15 ms if a hit confirmed them, 30 ms if not) or there are too few to say:
     the red lines before the first solid one are replaced by one line at its tempo. Returns the number
     of red lines replaced (0 = left alone)."""
+    if _beats_rs is not None:
+        rows, n = _beats_rs.intro_fix(_rows(segs), _fl(t_ms), _bl(snapped), start_ms, drift, min_n, min_snap, need)
+        _set_rows(segs, rows)
+        return n
     ai = next((i for i, g in enumerate(segs) if g.n >= min_n
                and snapped[g.start_beat:g.start_beat + g.n + 1].mean() >= min_snap), None)
     if ai is None:
@@ -878,15 +939,21 @@ class Snapper:
     """Finds the attack of a hit near a given time in one signal (drum stem or full mix)."""
 
     def __init__(self, y: np.ndarray, hop: int = 64):
-        from scipy.ndimage import maximum_filter1d
         self.env, self.et = onset_env(y, hop)
         self.dt = self.et[1] - self.et[0]
         self.ctx = int(0.3 / self.dt)
         self.gfloor = np.percentile(self.env, 90) * 0.02     # tiny global floor
-        self.lmax = maximum_filter1d(self.env, size=int(4.0 / self.dt) | 1)  # loudest onset within +/-2 s
         self.E = attack_envelope(y)
+        self.rs = None  # the Rust Snapper (same hits): snap_beats / repair_beats / backfill / tempo_check run in Rust
+        if _beats_rs is not None:
+            self.rs = _beats_rs.Snapper(self.env.tobytes(), hop, float(self.gfloor), self.E.tobytes())
+        else:
+            from scipy.ndimage import maximum_filter1d
+            self.lmax = maximum_filter1d(self.env, size=int(4.0 / self.dt) | 1)  # loudest onset within +/-2 s
 
     def snap(self, bt: float, win: float, sigma: float = 0.010):
+        if self.rs is not None:
+            return self.rs.snap(bt, win, sigma)
         env, et = self.env, self.et
         lo = np.searchsorted(et, bt - win)
         hi = np.searchsorted(et, bt + win, "right")
@@ -914,6 +981,8 @@ def snap_beats(beats, snappers, window: float, latency: float):
     Pass 2: where the model drifted too far for that, predict the beat from the two snapped
     beats before / after it (local tempo) and snap there; sweeps both ways so it chains through
     quiet passages. Beats that still have no hit are placed at the tempo prediction."""
+    if _beats_rs is not None and all(s.rs is not None for s in snappers):
+        return _arrays(*_beats_rs.snap_beats(_fl(beats), [s.rs for s in snappers], window, latency))
     b = beats.copy()
     ok = np.zeros(len(b), bool)
     ibi = np.gradient(b) if len(b) > 1 else np.full(len(b), 0.5)
@@ -970,6 +1039,9 @@ def repair_beats(b, m, sn, snappers, latency, win: int = 9):
          them sits on the off-beat and is moved back half a beat.
     Each repair runs until it finds nothing more, then the other; repaired beats are then snapped
     again, tightly (+/-12 ms), to the hit at their new place."""
+    if _beats_rs is not None and all(s.rs is not None for s in snappers):
+        nb, nm, ns, total = _beats_rs.repair_beats(_fl(b), _bl(m), _bl(sn), [s.rs for s in snappers], latency, win)
+        return *_arrays(nb, nm, ns), total
     from scipy.ndimage import median_filter
     b, m, sn = b.copy(), m.copy(), sn.copy()
     total = 0
@@ -1070,6 +1142,8 @@ def repair_beats(b, m, sn, snappers, latency, win: int = 9):
 def main_bpm(beats_ms: np.ndarray, snapped: np.ndarray) -> float:
     """The song's general BPM: the tempo the song spends most of its TIME at (time-weighted mode of the
     local tempo between confirmed beats), refined as the weighted median of tempos within 4% of it."""
+    if _beats_rs is not None:
+        return _beats_rs.main_bpm(_fl(beats_ms), _bl(snapped))
     from scipy.ndimage import median_filter, gaussian_filter1d
     ibi = np.diff(beats_ms)
     if len(ibi) < 8:
@@ -1097,6 +1171,10 @@ def baseline_clamp(segs, base_bpm: float, tol: float = 0.08, short: int = 8):
     changes (drift, ritardando) never look like this - their neighbours differ step by step - and long
     red lines are never touched, so real tempo changes survive. At the song's edges, where one neighbour
     is missing, the other must agree with the song's main BPM (`base_bpm`)."""
+    if _beats_rs is not None:
+        rows, n = _beats_rs.baseline_clamp(_rows(segs), base_bpm, tol, short)
+        _set_rows(segs, rows)
+        return n
     fixed, changed = 0, True
     while changed:
         changed = False
@@ -1124,7 +1202,7 @@ def baseline_clamp(segs, base_bpm: float, tol: float = 0.08, short: int = 8):
     return fixed
 
 
-def tempo_check(segs, env, et, main: float, dur_ms: float, dev: float = 0.04, keep_ratio: float = 1.0,
+def tempo_check(segs, sn, main: float, dur_ms: float, dev: float = 0.04, keep_ratio: float = 1.0,
                 join_ms: float = 3000.0):
     """Red lines whose BPM is more than `dev` off the song's main BPM must prove it against the drum audio.
     Neighbouring off-tempo red lines (less than `join_ms` apart, together with any red lines between them)
@@ -1132,12 +1210,13 @@ def tempo_check(segs, env, et, main: float, dur_ms: float, dev: float = 0.04, ke
     +/-8 ms) against a single grid at the main BPM fitted over the same stretch (tempo +/-1.5%, start
     +/-15 ms). If the main-BPM grid fits the drums at least `keep_ratio` as well, the whole stretch becomes
     one red line at that tempo - the odd tempos came from wrong beats. A real tempo change (a slow part)
-    fits its own tempo far better and is kept."""
-    from scipy.ndimage import maximum_filter1d
+    fits its own tempo far better and is kept (sn: the drum stem's Snapper)."""
     if main <= 0 or len(segs) == 0:
         return 0
-    dt = et[1] - et[0]
-    emax = maximum_filter1d(env, size=int(0.016 / dt) | 1)
+    dt = sn.dt
+    if sn.rs is None:
+        from scipy.ndimage import maximum_filter1d
+        emax = maximum_filter1d(sn.env, size=int(0.016 / dt) | 1)
 
     def pts(T0, L, T1):
         return np.arange(T0, T1 - 0.5 * L, L) / 1000.0
@@ -1165,16 +1244,22 @@ def tempo_check(segs, env, et, main: float, dur_ms: float, dev: float = 0.04, ke
     for cl in reversed(clusters):  # from the end, so indices before stay valid when lines are joined
         a, b = cl[0], cl[-1]
         T0, T1 = segs[a].time_ms, end_of(b)
-        own = score(np.concatenate([pts(segs[i].time_ms, segs[i].beat_len, end_of(i)) for i in range(a, b + 1)]))
-        if own is None or own <= 0:
-            continue
-        best = None
-        for f in np.linspace(0.985, 1.015, 31):
-            L = 60000.0 / (main * f)
-            for sh in range(-15, 16):
-                sc = score(pts(T0 + sh, L, T1))
-                if sc is not None and (best is None or sc > best[0]):
-                    best = (sc, L, sh)
+        if sn.rs is not None:
+            own, best = _beats_rs.tempo_fit(sn.rs, [(segs[i].time_ms, segs[i].beat_len, end_of(i)) for i in range(a, b + 1)],
+                                            T0, T1, main)
+            if own is None or own <= 0:
+                continue
+        else:
+            own = score(np.concatenate([pts(segs[i].time_ms, segs[i].beat_len, end_of(i)) for i in range(a, b + 1)]))
+            if own is None or own <= 0:
+                continue
+            best = None
+            for f in np.linspace(0.985, 1.015, 31):
+                L = 60000.0 / (main * f)
+                for sh in range(-15, 16):
+                    sc = score(pts(T0 + sh, L, T1))
+                    if sc is not None and (best is None or sc > best[0]):
+                        best = (sc, L, sh)
         if best and best[0] >= keep_ratio * own:
             g = segs[a]
             T = T0 + best[2]
@@ -1524,7 +1609,7 @@ SliderTickRate:1
 def time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur, quiet=False):
     """Tracked beats -> red lines: silence gate, clean-up, octave fix, snap, repair, red lines, main-BPM
     baseline and drum check. Returns (segs, kinds, beats, mask, snapped, main BPM)."""
-    log = (lambda *x, **k: None) if quiet else print
+    log = quiet.append if isinstance(quiet, list) else (lambda *x, **k: None) if quiet else print
     progress(72, "Cleaning beats")
     beats, mask, gated = silence_gate(beats, mask, mix, a.silence_db)
     if gated:
@@ -1540,8 +1625,7 @@ def time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur, quiet=False):
             log(f"[octave] folded {ch} beats of a half/double-time section back to the main tempo")
     if not a.no_intro_fix:
         n0 = len(beats)
-        beats, mask, nbf = backfill_intro(beats, mask, snappers[-1].env, snappers[-1].et,
-                                          audio_start_ms(mix) / 1000.0)
+        beats, mask, nbf = backfill_intro(beats, mask, snappers[-1], audio_start_ms(mix) / 1000.0)
         if nbf:
             log(f"[intro] the beats started late: {nbf} beats filled in back to {beats[0]:.2f} s "
                 f"at the first beats' tempo ({len(beats) - n0:+d} overall)")
@@ -1576,7 +1660,7 @@ def time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur, quiet=False):
     nfix = baseline_clamp(segs, song_bpm)
     if nfix:
         log(f"[tempo] {nfix} short red line(s) were off the song's tempo there - set to it")
-    nchk = tempo_check(segs, ref_sn.env, ref_sn.et, song_bpm, dur * 1000)
+    nchk = tempo_check(segs, ref_sn, song_bpm, dur * 1000)
     if nchk:
         log(f"[tempo] {nchk} red line(s) off the main BPM didn't match the drums - joined at the main BPM")
     if not a.no_intro_fix and len(segs):
@@ -1594,13 +1678,26 @@ def time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur, quiet=False):
 
 def tracked_to_timing(beats, mask, half_cand, mix, drums, a, dur):
     """Tracked beats -> finished red lines, no AI model involved: fill the song start from the other tracking,
-    time the normal (and half-speed, half_cand = (beats, mask, level) or None) tracking, keep the half-speed one
-    when it needs clearly fewer red lines (--speed auto), then join steady steps.
+    time the normal (and half-speed, half_cand = (beats, mask, level), a function returning that, or None)
+    tracking, keep the half-speed one when it needs clearly fewer red lines (--speed auto), then join steady steps.
     Returns (segs, kinds, raw beats, beats, mask, snapped, level, used_half)."""
     level = 1.0
     raw_n, raw_nm = beats.copy(), mask.copy()
     snappers = [Snapper(y) for y in (drums, mix) if y is not None]
     ref_sn = snappers[0]  # the drum stem's (the mix's without one): same object, not built twice
+    first = None
+    if callable(half_cand):
+        # --speed auto, tracked lazily: a normal tracking that locks on at the music's start and needs no
+        # red line after that can't lose to half speed (it needs fewer lines/min), so skip that pass
+        lines = []
+        first = time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur, quiet=lines)
+        cut = first_run_start(beats)
+        if cut * 1000 <= audio_start_ms(mix) + 500 and not any(g.time_ms >= cut * 1000 for g in first[0]):
+            print("\n".join(lines))
+            print("[speed] normal speed: no red line after the beat locks on -> half-speed tracking skipped")
+            half_cand = None
+        else:
+            half_cand, first = half_cand(), None
     if half_cand is not None:
         # half-speed tracking often finds nothing in quiet / drumless intros and breaks, normal
         # speed sometimes misses a stretch the other gets: each fills the other's gaps
@@ -1615,7 +1712,7 @@ def tracked_to_timing(beats, mask, half_cand, mix, drums, a, dur):
     if used_half:
         beats, mask, level = half_cand
     raw = beats.copy()
-    segs, kinds, beats, mask, snapped, song_bpm = time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur)
+    segs, kinds, beats, mask, snapped, song_bpm = first or time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur)
     if half_cand is not None and a.speed == "auto" and len(half_cand[0]) >= 4:
         hb, hm, lv = half_cand
         h = time_beats(hb, hm, mix, drums, snappers, ref_sn, a, dur, quiet=True)
@@ -1896,7 +1993,7 @@ def main(argv=None):
             beats, mask = b, downbeat_mask(b, d)
             print(f"[beat_this] {name}: {len(b)} beats, {len(d)} downbeats")
             raw_n, raw_nm = beats.copy(), mask.copy()
-            if a.speed != "normal":
+            def track_half(sig=sig, name=name, b=b, d=d):
                 # normal speed is always tracked too: the BPM fix setting means "relative to the normal count"
                 progress(65, "Tracking beats at half speed")
                 y_h, sr_h = half_speed(sig)
@@ -1904,9 +2001,11 @@ def main(argv=None):
                 conf_src["half"] = (y_h, name + "_half", sr_h, 0.5)
                 bh, dh = bh * 0.5, dh * 0.5
                 lv = track_level(rough_bpm(b, d, mix), rough_bpm(bh, dh, mix))
-                half_cand = (bh, downbeat_mask(bh, dh), lv)
                 print(f"[beat_this] {name} at half speed: {len(bh)} beats, {len(dh)} downbeats"
                       f" (counts x{lv:g} the normal-speed beat)")
+                return bh, downbeat_mask(bh, dh), lv
+            if a.speed != "normal":  # auto + song: tracked only if the normal timing needs it (tracked_to_timing)
+                half_cand = track_half if a.speed == "auto" and a.select == "song" else track_half()
             if a.select == "window" and not a.no_double_speed:
                 progress(68, "Tracking beats at double speed")
                 y_d, sr_d = double_speed(sig)

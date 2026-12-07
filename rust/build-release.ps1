@@ -1,7 +1,8 @@
 # Builds the Rust parts of the engine and puts them where it imports them (the engine falls back to
 # Python / librosa for any that is missing). Needs Rust: https://rustup.rs
 #   redlines-rs -> <app>\redlines_rs\   (red-line builder)
-#   onset-rs    -> <app>\onset_rs.pyd   (onset strength, attack envelope, time stretch)
+#   onset-rs    -> <app>\onset_rs.pyd   (onset strength, attack envelope, time stretch, beat clean-up and
+#                                        snapping, red-line fixes; builds redlines-rs in for its steady_fit)
 $ErrorActionPreference = "Stop"
 $app = Split-Path $PSScriptRoot
 foreach ($crate in "redlines-rs", "onset-rs") {

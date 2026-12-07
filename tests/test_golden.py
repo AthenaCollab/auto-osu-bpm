@@ -112,6 +112,20 @@ def test_rust_envelopes_match_librosa(name, tmp_path, monkeypatch):
     assert np.array_equal(rs[-1], py[-1])  # frame_db: numpy's own summation order, bit for bit
 
 
+@pytest.mark.parametrize("name", SONGS)
+def test_rust_timing_matches_python(name, tmp_path, monkeypatch):
+    """The Rust beat clean-up / snapping (when built) gives the Python version's beats and red lines exactly."""
+    if e._beats_rs is None:
+        pytest.skip("onset_rs not built")
+    fx = load(name)
+    mix = song(name, tmp_path)
+    rs = timing(mix, fx["beats_s"], fx["downbeats_s"])
+    monkeypatch.setattr(e, "_beats_rs", None)
+    py = timing(mix, fx["beats_s"], fx["downbeats_s"])
+    assert [asdict(g) for g in rs[0]] == [asdict(g) for g in py[0]] and rs[1] == py[1]
+    assert np.array_equal(rs[2], py[2]) and np.array_equal(rs[3], py[3]) and rs[4] == py[4]
+
+
 def test_highpass_numbers_match_scipy():
     from scipy.signal import butter, sosfilt_zi
     sos = butter(2, 60, "highpass", fs=e.SR, output="sos")

@@ -3,7 +3,9 @@
 //!   fmax given - mel power spectrum in dB, positive frame-to-frame rise, mean over the bands;
 //! - `attack_envelope`: scipy `sosfiltfilt` (odd padding) of a 2nd-order high-pass, then the
 //!   mean energy over `k` samples (`np.convolve(.., mode="same")`);
-//! - `time_stretch`: librosa `effects.time_stretch` (STFT 2048 / 512, phase vocoder, ISTFT).
+//! - `time_stretch`: librosa `effects.time_stretch` (STFT 2048 / 512, phase vocoder, ISTFT), on up to 4 threads;
+//! - beats.rs: the beat clean-up and drum-hit snapping, segs.rs: the red-line fixes (bit-identical to the
+//!   engine's Python, which stays as the fallback).
 //!
 //! Audio crosses as little-endian float32 bytes (`y.tobytes()`), results come back the same way
 //! (`np.frombuffer(.., np.float32)`). Each step follows the Python libraries' dtypes and order;
@@ -15,6 +17,9 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use realfft::RealFftPlanner;
+
+mod beats;
+mod segs;
 
 const SR: f64 = 44100.0;
 
@@ -83,9 +88,8 @@ fn onset(y: &[f32], hop: usize, n_fft: usize, n_mels: usize, fmax: f64) -> Vec<f
     let (w, bands) = (hann_n(n_fft), mel_bands(n_fft, n_mels, fmax));
     let fft = RealFftPlanner::<f64>::new().plan_fft_forward(n_fft);
     let mut db = vec![0f32; n_frames * n_mels];
-    // frames are independent: up to 4 threads (the engine runs at below-normal priority)
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-    let per = n_frames.div_ceil(threads) * n_mels;
+    // frames are independent: split over the threads
+    let per = n_frames.div_ceil(threads()) * n_mels;
     std::thread::scope(|sc| {
         for (c, chunk) in db.chunks_mut(per).enumerate() {
             let (fft, w, bands) = (&fft, &w, &bands);
@@ -190,9 +194,28 @@ fn hann_n(n: usize) -> Vec<f64> {
     fac[..n].iter().map(|&x| 0.5 + 0.5 * x.cos()).collect()
 }
 
+/// Up to 4 threads (the engine runs at below-normal priority).
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+}
+
+/// `f(i)` for i in 0..n, split over the threads, in order.
+fn par_map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let per = n.div_ceil(threads()).max(1);
+    std::thread::scope(|sc| {
+        let f = &f;
+        let hs: Vec<_> = (0..n).step_by(per).map(|a| sc.spawn(move || (a..(a + per).min(n)).map(f).collect::<Vec<T>>())).collect();
+        hs.into_iter().flat_map(|h| h.join().expect("stretch worker")).collect()
+    })
+}
+
 /// librosa `effects.time_stretch(y, rate=rate)` (n_fft 2048, hop 512): STFT -> `phase_vocoder` ->
-/// ISTFT of length `round(len / rate)`. Streams the frames instead of holding both spectrograms.
+/// ISTFT of length `round(len / rate)`. Works in blocks of output frames (not both whole spectrograms):
+/// the block's STFT columns and inverse FFTs on several threads, the phase vocoder split by frequency bin
+/// (each bin's phase runs on in time order), the overlap-add in frame order - the same sums as one thread.
 fn stretch(y: &[f32], rate: f64) -> Vec<f32> {
+    type C = realfft::num_complex::Complex<f64>;
+    const BLOCK: usize = 1024;
     let nb = TS_FFT / 2 + 1;
     let w = hann_n(TS_FFT);
     let mut planner = RealFftPlanner::<f64>::new();
@@ -203,11 +226,11 @@ fn stretch(y: &[f32], rate: f64) -> Vec<f32> {
     let n_out = n_steps.min((length + TS_FFT).div_ceil(TS_HOP));
 
     // one STFT column as librosa stores it (complex64), kept as (|X|, angle) in float32
-    let (mut frame, mut spec) = (fwd.make_input_vec(), fwd.make_output_vec());
-    let mut column = |c: usize| -> Column {
+    let column = |c: usize| -> Column {
         if c >= n_in {
             return (vec![0.0; nb], vec![0.0; nb]); // np.pad(..., (0, 2)) beyond the end
         }
+        let (mut frame, mut spec) = (fwd.make_input_vec(), fwd.make_output_vec());
         for (i, x) in frame.iter_mut().enumerate() {
             let j = (c * TS_HOP + i).wrapping_sub(TS_FFT / 2);
             *x = if j < y.len() { y[j] as f64 * w[i] } else { 0.0 };
@@ -225,40 +248,64 @@ fn stretch(y: &[f32], rate: f64) -> Vec<f32> {
     let two_pi = 2.0 * std::f64::consts::PI;
 
     let mut out = vec![0f32; length];
-    let (mut ibuf, mut obuf) = (inv.make_input_vec(), inv.make_output_vec());
-    let mut cols: [(usize, Column); 2] = [(0, column(0)), (1, column(1))];
-    let mut acc: Vec<f32> = cols[0].1.1.clone(); // phase_acc = angle(D[:, 0])
-    for t in 0..n_out {
-        let step = t as f64 * rate;
-        let i0 = step as usize;
-        if cols[0].0 != i0 {
-            cols = if cols[1].0 == i0 {
-                let next = column(i0 + 1);
-                let [_, b] = cols;
-                [b, (i0 + 1, next)]
-            } else {
-                [(i0, column(i0)), (i0 + 1, column(i0 + 1))]
-            };
-        }
-        let alpha = step % 1.0;
-        let ((m0, a0), (m1, a1)) = (&cols[0].1, &cols[1].1);
-        for k in 0..nb {
-            let mag = (1.0 - alpha) * m0[k] as f64 + alpha * m1[k] as f64;
-            let (s, c) = acc[k].sin_cos(); // phasor: complex64(cos, sin) *= mag
-            ibuf[k] = realfft::num_complex::Complex::new((c as f64 * mag) as f32 as f64, (s as f64 * mag) as f32 as f64);
-            let mut d = (a1[k] - a0[k]) as f64 - phi[k];
-            d -= two_pi * (d / two_pi).round_ties_even();
-            acc[k] = (acc[k] as f64 + (phi[k] + d)) as f32;
-        }
-        ibuf[0].im = 0.0; // irfft ignores these
-        ibuf[nb - 1].im = 0.0;
-        inv.process(&mut ibuf, &mut obuf).expect("buffer sizes come from the plan");
-        // overlap-add into float32 at t * hop - n_fft / 2 (the centred start is cut)
-        for (i, &v) in obuf.iter().enumerate() {
-            let j = (t * TS_HOP + i).wrapping_sub(TS_FFT / 2);
-            if j < length {
-                let v = w[i] * (v / TS_FFT as f64) as f32 as f64; // irfft in float32, times the window
-                out[j] = (out[j] as f64 + v) as f32;
+    let mut acc: Vec<f32> = column(0).1; // phase_acc = angle(D[:, 0])
+    let per_bins = nb.div_ceil(threads());
+    for t0 in (0..n_out).step_by(BLOCK) {
+        let t1 = (t0 + BLOCK).min(n_out);
+        let c0 = (t0 as f64 * rate) as usize;
+        let cols = par_map(((t1 - 1) as f64 * rate) as usize + 2 - c0, |i| column(c0 + i));
+        // phase vocoder, bins split over threads: rows [t - t0][k - k0] of each thread's bins
+        let parts: Vec<Vec<C>> = std::thread::scope(|sc| {
+            let (cols, phi) = (&cols, &phi);
+            let hs: Vec<_> = acc
+                .chunks_mut(per_bins)
+                .enumerate()
+                .map(|(j, acc)| {
+                    sc.spawn(move || {
+                        let k0 = j * per_bins;
+                        let mut rows = Vec::with_capacity((t1 - t0) * acc.len());
+                        for t in t0..t1 {
+                            let step = t as f64 * rate;
+                            let i0 = step as usize - c0;
+                            let alpha = step % 1.0;
+                            let ((m0, a0), (m1, a1)) = (&cols[i0], &cols[i0 + 1]);
+                            for (q, a) in acc.iter_mut().enumerate() {
+                                let k = k0 + q;
+                                let mag = (1.0 - alpha) * m0[k] as f64 + alpha * m1[k] as f64;
+                                let (s, c) = a.sin_cos(); // phasor: complex64(cos, sin) *= mag
+                                rows.push(C::new((c as f64 * mag) as f32 as f64, (s as f64 * mag) as f32 as f64));
+                                let mut d = (a1[k] - a0[k]) as f64 - phi[k];
+                                d -= two_pi * (d / two_pi).round_ties_even();
+                                *a = (*a as f64 + (phi[k] + d)) as f32;
+                            }
+                        }
+                        rows
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().expect("stretch worker")).collect()
+        });
+        // inverse FFTs: each frame's windowed float32 samples, as f64
+        let frames = par_map(t1 - t0, |r| {
+            let (mut ibuf, mut obuf) = (inv.make_input_vec(), inv.make_output_vec());
+            let mut k = 0;
+            for part in &parts {
+                let width = part.len() / (t1 - t0);
+                ibuf[k..k + width].copy_from_slice(&part[r * width..(r + 1) * width]);
+                k += width;
+            }
+            ibuf[0].im = 0.0; // irfft ignores these
+            ibuf[nb - 1].im = 0.0;
+            inv.process(&mut ibuf, &mut obuf).expect("buffer sizes come from the plan");
+            obuf.iter().zip(&w).map(|(&v, wi)| wi * (v / TS_FFT as f64) as f32 as f64).collect::<Vec<f64>>() // irfft in float32, times the window
+        });
+        // overlap-add into float32 at t * hop - n_fft / 2 (the centred start is cut), in frame order
+        for (r, fr) in frames.iter().enumerate() {
+            for (i, &v) in fr.iter().enumerate() {
+                let j = ((t0 + r) * TS_HOP + i).wrapping_sub(TS_FFT / 2);
+                if j < length {
+                    out[j] = (out[j] as f64 + v) as f32;
+                }
             }
         }
     }
@@ -289,14 +336,14 @@ fn time_stretch<'py>(py: Python<'py>, y: &Bound<'py, PyBytes>, rate: f64) -> PyR
     Ok(bytes(py, &stretch(&y, rate)))
 }
 
-/// numpy's float32 `add.reduce` (pairwise, 8 accumulators, blocks of 128), started from 0.
-fn pairwise_sum(a: &[f32]) -> f32 {
+/// numpy's float32 / float64 `add.reduce` (pairwise, 8 accumulators, blocks of 128), started from 0.
+fn pairwise_sum<T: Copy + Default + std::ops::Add<Output = T> + std::ops::AddAssign>(a: &[T]) -> T {
     let n = a.len();
     if n < 8 {
-        return a.iter().fold(0f32, |r, &x| r + x);
+        return a.iter().fold(T::default(), |r, &x| r + x);
     }
     if n <= 128 {
-        let mut r: [f32; 8] = a[..8].try_into().expect("8 items");
+        let mut r: [T; 8] = a[..8].try_into().expect("8 items");
         let full = n - n % 8;
         for blk in a[8..full].as_chunks::<8>().0 {
             for (acc, &x) in r.iter_mut().zip(blk) {
@@ -382,5 +429,6 @@ fn onset_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(attack_envelope, m)?)?;
     m.add_function(wrap_pyfunction!(time_stretch, m)?)?;
     m.add_function(wrap_pyfunction!(frame_energy, m)?)?;
-    Ok(())
+    beats::register(m)?;
+    segs::register(m)
 }

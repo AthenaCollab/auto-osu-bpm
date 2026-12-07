@@ -14,21 +14,21 @@
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug)]
-struct Seg {
-    start_beat: usize,
-    n: usize,
-    time_ms: i64,
-    beat_len: f64,
-    meter: i64,
-    on_downbeat: bool,
-    max_err_ms: f64,
+pub struct Seg {
+    pub start_beat: usize,
+    pub n: usize,
+    pub time_ms: i64,
+    pub beat_len: f64,
+    pub meter: i64,
+    pub on_downbeat: bool,
+    pub max_err_ms: f64,
 }
 
-struct Fit {
-    l: f64,
-    c: f64,
-    k: Vec<f64>,
-    inl: Vec<bool>,
+pub struct Fit {
+    pub l: f64,
+    pub c: f64,
+    pub k: Vec<f64>,
+    pub inl: Vec<bool>,
 }
 
 const NICE_STEPS: [f64; 6] = [1.0, 0.5, 0.25, 0.1, 0.05, 0.01];
@@ -39,7 +39,7 @@ fn rint(x: f64) -> f64 {
 }
 
 /// Python `round(x, 2)` on a float: the nearest 2-decimal value, ties to even.
-fn round2(x: f64) -> f64 {
+pub fn round2(x: f64) -> f64 {
     if !x.is_finite() {
         return x;
     }
@@ -152,7 +152,7 @@ fn nice_len(l: f64, step: f64) -> f64 {
     60000.0 / (rint(60000.0 / l / step) * step)
 }
 
-fn steady_fit(
+pub fn steady_fit(
     t: &[f64],
     use_: &[bool],
     tol: f64,
@@ -307,7 +307,7 @@ fn steady_segment(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn merge_steady(
+pub fn merge_steady(
     mut segs: Vec<Seg>,
     t_ms: &[f64],
     snapped: &[bool],
@@ -324,8 +324,13 @@ fn merge_steady(
             i += 1;
             continue;
         }
-        let (lo, hi) = (a.start_beat, (b.start_beat + b.n).min(t_ms.len() - 1));
-        let (t, sn) = (&t_ms[lo..=hi], &snapped[lo..=hi]);
+        let (lo, hi) = (a.start_beat, b.start_beat + b.n);
+        if lo >= t_ms.len() {
+            i += 1;
+            continue;
+        }
+        let end = hi.min(t_ms.len() - 1);
+        let (t, sn) = (&t_ms[lo..=end], &snapped[lo..=end]);
         let fit = if count(sn) >= 8 {
             steady_fit(t, sn, tol, false, max_out, strict, check_tol)
         } else {
@@ -661,7 +666,7 @@ fn segment_beats(
 
 /// meter_default unless the downbeats inside a line clearly show another meter
 /// (>= 4 bars of 2-9 beats, 90% of them the same length).
-fn assign_meters(segs: &mut [Seg], db_idx: &[usize], meter_default: i64, meter_fixed: i64) {
+pub fn assign_meters(segs: &mut [Seg], db_idx: &[usize], meter_default: i64, meter_fixed: i64) {
     for g in segs {
         if meter_fixed != 0 {
             g.meter = meter_fixed;
