@@ -213,7 +213,7 @@ class AutoTimer:
         row_(4, "Meter", ttk.Combobox(st, textvariable=self.meter, state="readonly",
                                       values=["Auto", "2", "3", "4", "5", "6", "7", "8", "9"]))
         row_(5, "BPM fix", ttk.Combobox(st, textvariable=self.mult, state="readonly",
-                                        values=["Normal", "Double (x2)", "Half (x0.5)"]))
+                                        values=["Normal", "Double (x2)", "Half (x0.5)", "x1.5 (3 beats per 2)", "x0.75 (3 beats per 4)"]))
         ttk.Checkbutton(st, text="Octave-jump protection", variable=self.octave).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Checkbutton(st, text="Drum separation (Demucs) - slower, much better", variable=self.demucs).grid(row=7, column=0, columnspan=2, sticky="w")
         ttk.Checkbutton(st, text="Make click-track preview", variable=self.preview).grid(row=8, column=0, columnspan=2, sticky="w")
@@ -415,7 +415,8 @@ class AutoTimer:
         a += ["--mode", {"Live / variable": "live", "Steady (one BPM)": "steady"}.get(self.mode.get(), "auto")]
         if self.meter.get() != "Auto":
             a += ["--meter", self.meter.get()]
-        a += {"Double (x2)": ["--tempo-mult", "2"], "Half (x0.5)": ["--tempo-mult", "0.5"]}.get(self.mult.get(), [])
+        a += {"Double (x2)": ["--tempo-mult", "2"], "Half (x0.5)": ["--tempo-mult", "0.5"],
+              "x1.5 (3 beats per 2)": ["--tempo-mult", "1.5"], "x0.75 (3 beats per 4)": ["--tempo-mult", "0.75"]}.get(self.mult.get(), [])
         if not self.octave.get():
             a.append("--no-octave-fix")
         if not self.demucs.get():
@@ -472,7 +473,9 @@ class AutoTimer:
             self.q.put(("song", i, len(jobs), f))
             try:
                 self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                             cwd=str(APP), env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+                                             cwd=str(APP), env=env,
+                                             # below-normal priority (inherited by Demucs): the PC stays usable on 4-core CPUs
+                                             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
             except Exception as ex:
                 self.q.put(("error", f, str(ex)))
                 continue

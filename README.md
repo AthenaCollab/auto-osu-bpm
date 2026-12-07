@@ -58,7 +58,7 @@ section's tempo. They are also listed, in osu! editor time, in the result and th
 | Drift limit | max ms any beat may be off its red line. Lower = tighter sync, more red lines (6 ms is a good default) |
 | Offset | shift everything if it's uniformly early/late |
 | Meter | Auto from detected downbeats, or force one |
-| BPM fix | double / halve if the whole song came out at half or double speed |
+| BPM fix | double / halve if the whole song came out at half or double speed; x1.5 / x0.75 if it counted a dotted or triplet pulse (2 of its beats = 3 real ones, or 4 = 3) |
 | Octave-jump protection | folds short half-time / double-time sections back to the main tempo |
 | Drum separation | Demucs drum stem — slower but much better on dense mixes |
 | Half-speed beat tracking | (on by default) also tracks the beats on the song slowed to 0.5×, and keeps that result when it times the song with clearly fewer red lines. Helps fast metal; costs one extra tracking pass |
@@ -83,7 +83,7 @@ segmentation**: each red line is the longest stretch one constant tempo explains
 confirmed beats (the rest are treated as wrong hits and ignored; always within the drift limit), trimmed
 to where the beats agree tightly so tempo changes aren't smeared. Only where no tempo holds for 16 beats
 (rubato, accelerando) does it fall back to greedy drift segmentation (red lines of ≥4 beats, shorter where
-4 would bridge a beat slip). **BPM fix (x2 / x0.5)** is applied to the finished red lines, never to the beats.
+4 would bridge a beat slip). **BPM fix (x2 / x0.5 / x1.5 / x0.75)** is applied to the finished red lines, never to the beats.
 
 **Main BPM baseline:** the song's general BPM is measured first (the tempo the song spends most of its
 time at; shown in the summary as "main … BPM"). Spikes are then removed: a short red line (or a run of up

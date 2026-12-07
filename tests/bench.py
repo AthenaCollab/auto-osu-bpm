@@ -10,7 +10,7 @@ Metrics per song (our red-line grid vs the mapper's beats, over the span the map
   level        our beats per mapper beat (1.0 = same BPM level, 2.0 = double, 0.5 = half)
   lines        our red lines / the mapper's red lines
 """
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 from pathlib import Path
 import numpy as np
 
@@ -142,6 +142,56 @@ def score_one(osu: Path, res: dict):
     }
 
 
+def run_all(songs: Path, out: Path, ids: list):
+    """Time the maps, AT_JOBS of them at once (default 2), with one live status line. The engine prints
+    "@@progress <pct> <step>" lines (the GUI reads them too); results don't depend on the job count."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    jobs = max(1, int(os.environ.get("AT_JOBS", "2")))
+    t_all, status, lock, done = time.time(), {}, threading.Lock(), [0]
+    clock = lambda t: f"{int(t) // 60}:{int(t) % 60:02d}"
+    line = lambda msg: print("\r" + msg[:118].ljust(118), flush=True)  # finished songs print above the status line
+
+    def one(n, pid):
+        name, head = LABEL.get(pid, pid), f"[{n}/{len(ids)}]"
+        d, osu = find(songs, pid)
+        if not osu:
+            with lock:
+                done[0] += 1
+                line(f"{head} missing {pid}")
+            return
+        audio, _ = red_lines(osu)
+        o = out / pid
+        o.mkdir(parents=True, exist_ok=True)
+        t0, tail = time.time(), []
+        p = subprocess.Popen([str(PY), os.environ.get("AT_ENGINE") or str(APP / "auto_osu_bpm.py"), str(d / audio), "--out", str(o), "--no-preview", *os.environ.get("AT_ARGS", "").split(),
+                              *(["--cache-root", str(Path(os.environ["AT_CACHE"]) / pid / ".cache")] if os.environ.get("AT_CACHE") else [])],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        for ln in p.stdout:
+            if ln.startswith("@@progress"):
+                _, pct, *step = ln.split()
+                status[pid] = f"{name[:20]} {pct}% {' '.join(step)[:16]}"
+            elif ln.strip():
+                tail = [ln.rstrip()]
+        ok = p.wait() == 0
+        with lock:
+            status.pop(pid, None)
+            done[0] += 1
+            line(f"{head} {name[:40]:40s} {'done' if ok else 'FAILED: ' + (tail or [''])[0][:60]}  {clock(time.time() - t0)}")
+
+    print(f"{len(ids)} maps, {jobs} at once")
+    with ThreadPoolExecutor(jobs) as ex:
+        futs = [ex.submit(one, n, pid) for n, pid in enumerate(ids, 1)]
+        while not all(f.done() for f in futs):
+            with lock:
+                print("\r" + f"{done[0]}/{len(ids)} done  {clock(time.time() - t_all)} | {' | '.join(status.values())}"[:118].ljust(118),
+                      end="", flush=True)
+            time.sleep(1)
+        for f in futs:
+            f.result()  # re-raise a crash in the runner itself
+    line(f"all {len(ids)} done in {clock(time.time() - t_all)}")
+
+
 def main():
     mode, songs, out = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     ids = sys.argv[4:] or list(BENCH)
@@ -149,20 +199,14 @@ def main():
         ids = list(LONG)
     elif ids == ["all"]:
         ids = list(BENCH) + list(LONG)
+    if mode == "run":
+        return run_all(songs, out, ids)
     rows = []
     for pid in ids:
         d, osu = find(songs, pid)
         if not osu:
             print("missing", pid); continue
-        audio, _ = red_lines(osu)
         o = out / pid
-        if mode == "run":
-            o.mkdir(parents=True, exist_ok=True)
-            r = subprocess.run([str(PY), os.environ.get("AT_ENGINE") or str(APP / "auto_osu_bpm.py"), str(d / audio), "--out", str(o), "--no-preview", *os.environ.get("AT_ARGS", "").split(),
-                                *(["--cache-root", str(Path(os.environ["AT_CACHE"]) / pid / ".cache")] if os.environ.get("AT_CACHE") else [])],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace")
-            print(pid, "exit", r.returncode, (r.stdout.strip().splitlines() or [""])[-1][:80] if r.returncode else "", flush=True)
-            continue
         js = list(o.glob("*.timing.json"))
         if not js:
             print("no result", pid); continue

@@ -2053,7 +2053,9 @@ def build_parser():
                     help="auto = one red line if the song is click-tracked, else drift splitting")
     ap.add_argument("--force-live", action="store_true", help="same as --mode live")
     ap.add_argument("--meter", type=int, default=0, help="force a meter (default: auto from downbeats)")
-    ap.add_argument("--tempo-mult", type=float, default=1, choices=[0.5, 1, 2], help="fix half/double-time globally")
+    ap.add_argument("--tempo-mult", type=float, default=1, choices=[0.5, 0.75, 1, 1.5, 2],
+                    help="fix the beat level globally: 2 / 0.5 = double / half time, 1.5 / 0.75 = 3 beats per 2 / per 4 "
+                         "(the tracker counted a dotted / triplet pulse)")
     ap.add_argument("--no-octave-fix", action="store_true", help="allow sections at 2x / 0.5x the main tempo")
     ap.add_argument("--no-intro-fix", action="store_true",
                     help="don't carry the first solid section's tempo back over an unclear intro")
@@ -2342,6 +2344,8 @@ def main(argv=None):
         for g in segs:
             g.beat_len /= mult
             g.n = max(1, int(round(g.n * mult)))
+            if a.tempo_mult in (1.5, 0.75) and not a.meter and (g.meter * a.tempo_mult).is_integer():
+                g.meter = int(g.meter * a.tempo_mult)  # keep barlines on the old ones: a 4-beat bar is now 6 (x1.5) / 3 (x0.75)
         print(f"[tempo] BPM x{mult:g} applied to the red lines"
               + (f" (BPM fix x{a.tempo_mult:g}; half-speed tracking already counted x{level:g})" if level != 1 else ""))
 
