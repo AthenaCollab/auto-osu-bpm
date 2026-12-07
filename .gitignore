@@ -20,3 +20,5 @@ installer/dist/
 # Local beat models (trained on copyrighted songs: never commit)
 models/
 *.ckpt
+# Built Rust module (rust/redlines-rs/build-release.ps1)
+/redlines_rs/

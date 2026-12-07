@@ -38,6 +38,18 @@ import soundfile as sf
 
 from redlines import Segment, assign_meters, build_segments, merge_steady, steady_fit  # the red-line builder
 
+try:  # its Rust port (rust/redlines-rs, built into redlines_rs/): same red lines, ~35x faster
+    from redlines_rs import red_lines as _red_lines_rs
+except ImportError:
+    _red_lines_rs = None
+
+if _red_lines_rs is not None:
+    def build_segments(t_ms, mask, snapped, tolv, drift, mode, meter_fixed, min_beats, nice, robust=True):
+        segs, kinds = _red_lines_rs(np.asarray(t_ms, float).tolist(), np.asarray(mask, bool).tolist(),
+                                    np.asarray(snapped, bool).tolist(), np.asarray(tolv, float).tolist(), float(drift),
+                                    mode, int(meter_fixed), int(min_beats), bool(nice), bool(robust))
+        return [Segment(**g) for g in segs], list(kinds)
+
 SR = 44100
 # guide v5 (defaults chosen on the benchmarks, see HANDOFF "Tried and dropped")
 DEMUCS_BYPASS_RATIO = 0.75  # drum stem less spiky than this x the mix -> Demucs smeared it, use the mix
@@ -1527,7 +1539,7 @@ def time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur, quiet=False):
     tolv = np.where(snapped | a.no_snap, a.drift, max(3 * a.drift, 15.0))
     segs, kinds = build_segments(t_ms, mask, snapped, tolv, a.drift, a.mode, a.meter,
                                  a.min_seg_beats, nice=not a.exact_bpm, robust=not a.strict_lines)
-    log(f"[tempo] {len(kinds)} section(s): " + ", ".join(kinds))
+    log(f"[tempo] {len(kinds)} section(s) ({'rust' if _red_lines_rs else 'python'} red lines): " + ", ".join(kinds))
     song_bpm = main_bpm(t_ms, snapped)
     nfix = baseline_clamp(segs, song_bpm)
     if nfix:

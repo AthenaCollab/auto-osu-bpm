@@ -74,6 +74,28 @@ def test_output_text_matches_golden(name, tmp_path):
     assert sm == ex["sm"]
 
 
+@pytest.mark.parametrize("name", SONGS)
+def test_rust_red_lines_match_python(name, tmp_path, monkeypatch):
+    """The Rust red-line builder (when built: rust/redlines-rs/build-release.ps1) gives redlines.py's red lines."""
+    rs = pytest.importorskip("redlines_rs")
+    import redlines
+    calls = []
+    run = e.build_segments
+    monkeypatch.setattr(e, "build_segments", lambda *a, **k: calls.append((a, k)) or run(*a, **k))
+    fx = load(name)
+    timing(song(name, tmp_path), fx["beats_s"], fx["downbeats_s"])
+    assert calls
+    for a, k in calls:
+        args = [np.asarray(v).tolist() for v in a[:4]] + [float(a[4]), *a[5:8], k["nice"], k["robust"]]
+        (want, wk), (got, gk) = redlines.red_lines(*args), rs.red_lines(*args)
+        assert list(gk) == list(wk) and len(got) == len(want)
+        for g, w in zip(got, want):
+            assert {x: g[x] for x in ("start_beat", "n", "time_ms", "meter", "on_downbeat")} == \
+                   {x: w[x] for x in ("start_beat", "n", "time_ms", "meter", "on_downbeat")}
+            assert g["beat_len"] == pytest.approx(w["beat_len"], rel=1e-9)
+            assert g["max_err_ms"] == pytest.approx(w["max_err_ms"], abs=0.011)
+
+
 def regenerate():
     import tempfile
     e.make_deterministic()
