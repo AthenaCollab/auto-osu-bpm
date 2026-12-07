@@ -194,6 +194,7 @@ def separate_drums(wav: Path, work: Path, device: str) -> Path:
     if drums.exists():
         print("[demucs] using cached drum stem")
         return drums
+    device = resolve_device(device)
     out = work / "demucs"
     for dev in ([device, "cpu"] if device != "cpu" else ["cpu"]):
         print(f"[demucs] separating drums on {dev} (first run is slow) ...")
@@ -230,6 +231,8 @@ class BeatTracker:
         except ImportError:
             pass
         from beat_this.inference import Audio2Beats
+        seed_torch()
+        device = resolve_device(device)
         print(f"[beat_this] loading model '{checkpoint}' on {device}")
         self.a2b = Audio2Beats(checkpoint_path=checkpoint, device=device, dbn=False)
 
@@ -1887,13 +1890,28 @@ def build_parser():
     return ap
 
 
-def make_deterministic(seed: int = 42) -> None:
-    """Same input -> same output: fixed seeds, deterministic cuDNN / cuBLAS (from the guide)."""
+def resolve_device(device: str | None) -> str:
+    """--device as given, else cuda when PyTorch sees an NVIDIA GPU. Imports torch (~3 s), so it is only
+    asked when a model actually runs: a song with cached drums and beats never loads PyTorch."""
+    if device:
+        return device
+    import torch
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def make_deterministic(seed: int = 42, with_torch: bool = True) -> None:
+    """Same input -> same output: fixed seeds, deterministic cuDNN / cuBLAS (from the guide). The engine
+    seeds PyTorch only when it loads a model (seed_torch), so cached runs don't import it."""
     import os, random
     os.environ.setdefault("PYTHONHASHSEED", str(seed))
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     random.seed(seed)
     np.random.seed(seed)
+    if with_torch:
+        seed_torch(seed)
+
+
+def seed_torch(seed: int = 42) -> None:
     try:
         import torch
         torch.manual_seed(seed)
@@ -1907,7 +1925,7 @@ def make_deterministic(seed: int = 42) -> None:
 
 def main(argv=None):
     a = build_parser().parse_args(argv)
-    make_deterministic()
+    make_deterministic(with_torch=False)
     if a.cpu:
         a.device = "cpu"
     if a.force_live:
@@ -1938,9 +1956,6 @@ def main(argv=None):
             print(f"[out] moved {moved} old AutoTimer file(s) out of the song folder into {out_dir / 'old files'}")
 
     progress(1, "Loading audio")
-    if a.device is None:
-        import torch
-        a.device = "cuda" if torch.cuda.is_available() else "cpu"
 
     try:
         map_audio, mix_wav = prepare_audio(src, out_dir, work, a.mp3_to_ogg)
@@ -1948,7 +1963,7 @@ def main(argv=None):
         sys.exit(str(ex))
     mix = load_mono(mix_wav)
     dur = len(mix) / SR
-    print(f"[audio] {map_audio.name}: {dur:.1f} s  (device: {a.device})")
+    print(f"[audio] {map_audio.name}: {dur:.1f} s  (device: {a.device or 'auto'})")
 
     lib_path, lib_settings = library_file(src, a, root)
     saved = None if a.retime else (load_saved_timing(lib_path) if lib_path.exists() else None)

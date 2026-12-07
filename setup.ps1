@@ -87,9 +87,11 @@ try {
         $bin = Get-ChildItem $tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1
         if (-not $bin) { throw "ffmpeg.exe not found in the download" }
         New-Item -ItemType Directory -Force $ffdir | Out-Null
-        Copy-Item (Join-Path $bin.DirectoryName "*.exe") $ffdir
+        Copy-Item (Join-Path $bin.DirectoryName "ffmpeg.exe"), (Join-Path $bin.DirectoryName "ffprobe.exe") $ffdir
         Remove-Item -Recurse -Force $tmp, $zip
     }
+    # the player isn't used (older installs copied it: 110 MB)
+    Remove-Item -Force (Join-Path $ffdir "ffplay.exe") -ErrorAction SilentlyContinue
 
     # 6. Download the AI models now (so the first song doesn't stall) and check that everything loads
     Step "6/6 Downloading the AI models and checking the install"
