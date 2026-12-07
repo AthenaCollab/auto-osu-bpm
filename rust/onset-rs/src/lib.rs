@@ -1,6 +1,6 @@
 //! The engine's signal processing in Rust (`auto_osu_bpm.onset_env` / `attack_envelope` / `stretch_22k`):
-//! - `onset_strength`: librosa `onset.onset_strength(sr=44100, n_fft=1024, n_mels=64, fmax=16000,
-//!   center=True)` - mel power spectrum in dB, positive frame-to-frame rise, mean over the bands;
+//! - `onset_strength`: librosa `onset.onset_strength(sr=44100, center=True)` with n_fft / n_mels /
+//!   fmax given - mel power spectrum in dB, positive frame-to-frame rise, mean over the bands;
 //! - `attack_envelope`: scipy `sosfiltfilt` (odd padding) of a 2nd-order high-pass, then the
 //!   mean energy over `k` samples (`np.convolve(.., mode="same")`);
 //! - `time_stretch`: librosa `effects.time_stretch` (STFT 2048 / 512, phase vocoder, ISTFT).
@@ -17,9 +17,6 @@ use pyo3::types::PyBytes;
 use realfft::RealFftPlanner;
 
 const SR: f64 = 44100.0;
-const N_FFT: usize = 1024;
-const N_MELS: usize = 64;
-const FMAX: f64 = 16000.0;
 
 fn floats(b: &[u8]) -> PyResult<Vec<f32>> {
     if !b.len().is_multiple_of(4) {
@@ -55,14 +52,14 @@ fn linspace(start: f64, stop: f64, n: usize) -> Vec<f64> {
     v
 }
 
-/// `librosa.filters.mel(sr, n_fft, n_mels, fmax=FMAX, norm="slaney", dtype=float32)`, each band as
+/// `librosa.filters.mel(sr, n_fft, n_mels, fmax, norm="slaney", dtype=float32)`, each band as
 /// (first bin, weights).
-fn mel_bands() -> Vec<(usize, Vec<f32>)> {
-    let nb = N_FFT / 2 + 1;
-    let val = 1.0 / (N_FFT as f64 * (1.0 / SR));
+fn mel_bands(n_fft: usize, n_mels: usize, fmax: f64) -> Vec<(usize, Vec<f32>)> {
+    let nb = n_fft / 2 + 1;
+    let val = 1.0 / (n_fft as f64 * (1.0 / SR));
     let fftfreqs: Vec<f64> = (0..nb).map(|k| k as f64 * val).collect();
-    let mel_f: Vec<f64> = linspace(hz_to_mel(0.0), hz_to_mel(FMAX), N_MELS + 2).into_iter().map(mel_to_hz).collect();
-    (0..N_MELS)
+    let mel_f: Vec<f64> = linspace(hz_to_mel(0.0), hz_to_mel(fmax), n_mels + 2).into_iter().map(mel_to_hz).collect();
+    (0..n_mels)
         .map(|i| {
             let (d0, d1) = (mel_f[i + 1] - mel_f[i], mel_f[i + 2] - mel_f[i + 1]);
             let enorm = 2.0 / (mel_f[i + 2] - mel_f[i]);
@@ -81,30 +78,24 @@ fn mel_bands() -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
-/// scipy `get_window("hann", N_FFT)` (periodic): `0.5 + 0.5 cos(linspace(-pi, pi, N + 1)[:-1])`.
-fn hann() -> Vec<f64> {
-    let fac = linspace(-std::f64::consts::PI, std::f64::consts::PI, N_FFT + 1);
-    fac[..N_FFT].iter().map(|&x| 0.5 + 0.5 * x.cos()).collect()
-}
-
-fn onset(y: &[f32], hop: usize) -> Vec<f32> {
-    let n_frames = 1 + y.len() / hop; // centred: N_FFT / 2 zeros on each side
-    let (w, bands) = (hann(), mel_bands());
-    let fft = RealFftPlanner::<f64>::new().plan_fft_forward(N_FFT);
-    let mut db = vec![0f32; n_frames * N_MELS];
+fn onset(y: &[f32], hop: usize, n_fft: usize, n_mels: usize, fmax: f64) -> Vec<f32> {
+    let n_frames = 1 + y.len() / hop; // centred: n_fft / 2 zeros on each side
+    let (w, bands) = (hann_n(n_fft), mel_bands(n_fft, n_mels, fmax));
+    let fft = RealFftPlanner::<f64>::new().plan_fft_forward(n_fft);
+    let mut db = vec![0f32; n_frames * n_mels];
     // frames are independent: up to 4 threads (the engine runs at below-normal priority)
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-    let per = n_frames.div_ceil(threads) * N_MELS;
+    let per = n_frames.div_ceil(threads) * n_mels;
     std::thread::scope(|sc| {
         for (c, chunk) in db.chunks_mut(per).enumerate() {
             let (fft, w, bands) = (&fft, &w, &bands);
             sc.spawn(move || {
                 let (mut frame, mut spec) = (fft.make_input_vec(), fft.make_output_vec());
-                let mut power = vec![0f32; N_FFT / 2 + 1];
-                for (r, row) in chunk.chunks_mut(N_MELS).enumerate() {
-                    let t = c * per / N_MELS + r;
+                let mut power = vec![0f32; n_fft / 2 + 1];
+                for (r, row) in chunk.chunks_mut(n_mels).enumerate() {
+                    let t = c * per / n_mels + r;
                     for (i, x) in frame.iter_mut().enumerate() {
-                        let j = (t * hop + i).wrapping_sub(N_FFT / 2);
+                        let j = (t * hop + i).wrapping_sub(n_fft / 2);
                         *x = if j < y.len() { y[j] as f64 * w[i] } else { 0.0 };
                     }
                     fft.process(&mut frame, &mut spec).expect("buffer sizes come from the plan");
@@ -124,19 +115,19 @@ fn onset(y: &[f32], hop: usize) -> Vec<f32> {
     });
     let floor = db.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b)) - 80.0; // top_db
     db.iter_mut().for_each(|x| *x = x.max(floor));
-    // lag 1, then shifted right by lag + N_FFT / (2 hop) frames (zeros) and cut to n_frames
-    let shift = 1 + N_FFT / (2 * hop);
+    // lag 1, then shifted right by lag + n_fft / (2 hop) frames (zeros) and cut to n_frames
+    let shift = 1 + n_fft / (2 * hop);
     (0..n_frames)
         .map(|t| {
             if t < shift {
                 return 0.0;
             }
-            let (a, b) = (&db[(t - shift) * N_MELS..][..N_MELS], &db[(t - shift + 1) * N_MELS..][..N_MELS]);
+            let (a, b) = (&db[(t - shift) * n_mels..][..n_mels], &db[(t - shift + 1) * n_mels..][..n_mels]);
             let mut s = 0f32;
-            for m in 0..N_MELS {
+            for m in 0..n_mels {
                 s += 0f32.max(b[m] - a[m]);
             }
-            s / N_MELS as f32
+            s / n_mels as f32
         })
         .collect()
 }
@@ -299,13 +290,22 @@ fn time_stretch<'py>(py: Python<'py>, y: &Bound<'py, PyBytes>, rate: f64) -> PyR
 }
 
 /// Onset strength of float32 audio at 44.1 kHz, one value per `hop` samples (float32 bytes).
+/// Defaults: the engine's Snapper; librosa's own defaults are n_fft=2048, n_mels=128, fmax=22050.
 #[pyfunction]
-fn onset_strength<'py>(py: Python<'py>, y: &Bound<'py, PyBytes>, hop: usize) -> PyResult<Bound<'py, PyBytes>> {
-    if hop == 0 {
-        return Err(PyValueError::new_err("hop must be positive"));
+#[pyo3(signature = (y, hop, n_fft=1024, n_mels=64, fmax=16000.0))]
+fn onset_strength<'py>(
+    py: Python<'py>,
+    y: &Bound<'py, PyBytes>,
+    hop: usize,
+    n_fft: usize,
+    n_mels: usize,
+    fmax: f64,
+) -> PyResult<Bound<'py, PyBytes>> {
+    if hop == 0 || n_fft < 2 || !n_fft.is_multiple_of(2) || n_mels == 0 || fmax.is_nan() || fmax <= 0.0 {
+        return Err(PyValueError::new_err("hop, n_mels and fmax must be positive, n_fft even"));
     }
     let y = floats(y.as_bytes())?;
-    Ok(bytes(py, &onset(&y, hop)))
+    Ok(bytes(py, &onset(&y, hop, n_fft, n_mels, fmax)))
 }
 
 /// Energy envelope of high-passed float32 audio (`sos`, `zi`: one scipy section and its sosfilt_zi).

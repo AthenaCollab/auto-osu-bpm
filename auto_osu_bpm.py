@@ -312,8 +312,12 @@ def double_speed(y: np.ndarray) -> tuple[np.ndarray, int]:
 
 def transient_sharpness(y: np.ndarray) -> float:
     """Peak / mean onset strength (99th percentile over the mean): how spiky the attacks are."""
-    import librosa
-    env = librosa.onset.onset_strength(y=y, sr=SR)
+    if _onset_rs is not None:  # librosa's defaults: n_fft 2048, hop 512, 128 bands up to sr / 2
+        env = np.frombuffer(_onset_rs.onset_strength(np.ascontiguousarray(y, np.float32).tobytes(), 512,
+                                                     2048, 128, SR / 2), np.float32)
+    else:
+        import librosa
+        env = librosa.onset.onset_strength(y=y, sr=SR)
     return float(np.percentile(env, 99)) / (float(np.mean(env)) + 1e-6)
 
 
