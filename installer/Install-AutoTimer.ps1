@@ -1,6 +1,6 @@
 # AutoTimer web installer (built into AutoTimer-Setup.exe by installer\build.ps1).
 # Downloads the latest AutoTimer release into a folder and runs its setup.ps1, which downloads a private
-# Python, PyTorch, the AI models and FFmpeg into that folder and makes a desktop shortcut. No admin rights.
+# Python, ONNX Runtime, the AI models and FFmpeg into that folder and makes a desktop shortcut. No admin rights.
 # Running it again updates AutoTimer (settings, saved timings and the downloaded tools are kept).
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\AutoTimer"),

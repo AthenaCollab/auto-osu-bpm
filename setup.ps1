@@ -1,8 +1,8 @@
 # AutoTimer installer. Double-click "Install AutoTimer.bat" instead of running this directly.
-# Downloads everything into this folder (tools\ and .venv\): a private Python 3.11, PyTorch, the AI models
+# Downloads everything into this folder (tools\ and .venv\): a private Python 3.11, ONNX Runtime, the AI models
 # and FFmpeg. Needs no Python, FFmpeg or admin rights. Running it again repairs / updates the install.
-#   -Cpu         install the CPU build of PyTorch even if an NVIDIA card is found
 #   -NoShortcut  don't create the desktop shortcut
+#   (-Cpu is still accepted from older shortcuts and does nothing: the models use the GPU when there is one)
 param([switch]$Cpu, [switch]$NoShortcut)
 
 $ErrorActionPreference = "Stop"
@@ -21,7 +21,7 @@ function Get-File($url, $out) {
 function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed (exit code $LASTEXITCODE)" } }
 
 try {
-    Write-Host "AutoTimer installer - this takes 5-20 minutes and downloads 1-3 GB." -ForegroundColor Magenta
+    Write-Host "AutoTimer installer - this takes 3-10 minutes and downloads about 500 MB." -ForegroundColor Magenta
     Write-Host "Install folder: $root"
     if ($root -match "[^\x20-\x7E]") {
         Write-Host "Warning: the folder path has special characters. If the install fails, move the folder to e.g. C:\AutoTimer." -ForegroundColor Yellow
@@ -29,7 +29,7 @@ try {
 
     # 1. uv: a small tool that downloads Python and installs packages quickly
     $uv = Join-Path $tools "uv\uv.exe"
-    Step "1/6 Getting the package installer (uv)"
+    Step "1/5 Getting the package installer (uv)"
     if (-not (Test-Path $uv)) {
         $zip = Join-Path $tools "uv.zip"
         Get-File "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip" $zip
@@ -42,7 +42,7 @@ try {
     $env:UV_NO_CONFIG = "1"
 
     # 2. Private Python 3.11 + virtual environment
-    Step "2/6 Installing Python 3.11 (only for AutoTimer, not system-wide)"
+    Step "2/5 Installing Python 3.11 (only for AutoTimer, not system-wide)"
     $vpy = Join-Path $root ".venv\Scripts\python.exe"
     $ok = $false
     if (Test-Path $vpy) {
@@ -55,26 +55,17 @@ try {
         & $uv venv (Join-Path $root ".venv") --python 3.11 --python-preference only-managed --seed; Check "Creating the environment"
     } else { Write-Host "   already there" }
 
-    # 3. PyTorch: CUDA build for NVIDIA cards (GTX 10xx and newer), otherwise the much smaller CPU build
-    $nvidia = $false
-    if (-not $Cpu) {
-        try { $nvidia = [bool](Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match "NVIDIA" }) } catch { }
-    }
-    if ($nvidia) {
-        Step "3/6 Installing PyTorch for your NVIDIA card (about 2.5 GB)"
-        $index = "https://download.pytorch.org/whl/cu121"   # torch 2.5.1 / cu121 still supports GTX 10xx (Pascal)
-    } else {
-        Step "3/6 Installing PyTorch (CPU version, about 200 MB)"
-        $index = "https://download.pytorch.org/whl/cpu"
-    }
-    & $uv pip install --python $vpy torch==2.5.1 torchaudio==2.5.1 --index-url $index; Check "PyTorch install"
-
-    # 4. The rest (Demucs, Beat This!, librosa, ...)
-    Step "4/6 Installing the AI and audio libraries"
+    # 3. The libraries: ONNX Runtime (runs the AI models on any DirectX 12 GPU, else the CPU), librosa, ...
+    Step "3/5 Installing the AI and audio libraries"
     & $uv pip install --python $vpy -r (Join-Path $root "requirements.txt"); Check "Library install"
+    # Up to v1.3 the models ran on PyTorch (2-4.5 GB): an update removes it (uv only warns about what isn't there)
+    # (Continue: under Stop, PowerShell 5.1 turns uv's "not installed" warnings on stderr into a failure)
+    $ErrorActionPreference = "Continue"
+    & $uv pip uninstall --python $vpy torch torchaudio demucs beat_this 2>$null | Out-Null
+    $ErrorActionPreference = "Stop"
 
-    # 5. FFmpeg (audio decoding), kept next to the app
-    Step "5/6 Getting FFmpeg"
+    # 4. FFmpeg (audio decoding), kept next to the app
+    Step "4/5 Getting FFmpeg"
     $ffdir = Join-Path $tools "ffmpeg\bin"
     if (Test-Path (Join-Path $ffdir "ffmpeg.exe")) {
         Write-Host "   already there"
@@ -93,10 +84,18 @@ try {
     # the player isn't used (older installs copied it: 110 MB)
     Remove-Item -Force (Join-Path $ffdir "ffplay.exe") -ErrorAction SilentlyContinue
 
-    # 6. Download the AI models now (so the first song doesn't stall) and check that everything loads
-    Step "6/6 Downloading the AI models and checking the install"
-    & $vpy -c "import os, tkinter, librosa, soundfile; exec('try:\n import certifi; os.environ.setdefault(\'SSL_CERT_FILE\', certifi.where())\nexcept ImportError: pass'); from demucs.pretrained import get_model; get_model('htdemucs'); from beat_this.inference import load_model; load_model('final0', device='cpu'); import torch; print('   GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none (CPU mode)')"
-    Check "Model download / self-test"
+    # 5. The AI models (Demucs htdemucs 174 MB, Beat This! final0 83 MB, exported by training\export_onnx.py)
+    Step "5/5 Downloading the AI models and checking the install"
+    $models = Join-Path $tools "models"
+    New-Item -ItemType Directory -Force $models | Out-Null
+    foreach ($m in "htdemucs.onnx", "beat_this-final0.onnx") {
+        $f = Join-Path $models $m
+        if (Test-Path $f) { Write-Host "   $m already there"; continue }
+        Get-File "https://github.com/AthenaCollab/auto-osu-bpm/releases/download/models-v1/$m" "$f.part"
+        Move-Item -Force "$f.part" $f   # only a finished download gets the real name
+    }
+    & $vpy -c "import tkinter, librosa, soundfile, ai_models; s, dev = ai_models.session(ai_models.DEMUCS_ONNX, None); ai_models.session(ai_models.beat_this_onnx('final0'), 'cpu'); print('   AI models run on:', 'the GPU (DirectML)' if dev == 'gpu' else 'the CPU (no DirectX 12 GPU found)')"
+    Check "Model check / self-test"
     & $vpy (Join-Path $root "auto_osu_bpm.py") --help > $null; Check "AutoTimer self-test"
 
     # The download cache is no longer needed (it can be several GB)

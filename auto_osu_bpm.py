@@ -36,6 +36,8 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+import ai_models  # Demucs and Beat This! on ONNX Runtime (no PyTorch)
+
 from redlines import Segment, build_segments, steady_fit  # the red-line builder
 from redlines import assign_meters as _assign_meters, merge_steady as _merge_steady
 
@@ -194,7 +196,13 @@ def separate_drums(wav: Path, work: Path, device: str) -> Path:
     if drums.exists():
         print("[demucs] using cached drum stem")
         return drums
-    device = resolve_device(device)
+    if ai_models.available(ai_models.DEMUCS_ONNX):
+        ai_models.separate_drums(wav, drums, device)
+        return drums
+    import importlib.util
+    if importlib.util.find_spec("demucs") is None:
+        raise RuntimeError(f"the Demucs model {ai_models.DEMUCS_ONNX} is missing: run 'Install AutoTimer.bat' again")
+    device = resolve_device(device)  # no ONNX model installed: the demucs package (PyTorch)
     out = work / "demucs"
     for dev in ([device, "cpu"] if device != "cpu" else ["cpu"]):
         print(f"[demucs] separating drums on {dev} (first run is slow) ...")
@@ -230,7 +238,21 @@ class BeatTracker:
             os.environ.setdefault("SSL_CERT_FILE", certifi.where())
         except ImportError:
             pass
-        from beat_this.inference import Audio2Beats
+        self.net = None
+        onnx = ai_models.beat_this_onnx(checkpoint)
+        if not checkpoint.lower().endswith(".ckpt") and ai_models.available(onnx):
+            self.net = ai_models.BeatThis(onnx, device)
+            print(f"[beat_this] loaded model '{checkpoint}' on {self.net.device} (ONNX)")
+            return
+        # a .ckpt file, or no ONNX model installed: the beat_this package (PyTorch)
+        try:
+            from beat_this.inference import Audio2Beats
+        except ImportError:
+            if checkpoint.lower().endswith(".ckpt"):
+                raise RuntimeError(f"{checkpoint} is a PyTorch model and this install runs without PyTorch: convert it "
+                                   "to .onnx (python training/export_onnx.py beat_this <file>.ckpt, see "
+                                   "training/README.md) and pick the .onnx") from None
+            raise RuntimeError(f"the Beat This! model {onnx} is missing: run 'Install AutoTimer.bat' again") from None
         seed_torch()
         device = resolve_device(device)
         print(f"[beat_this] loading model '{checkpoint}' on {device}")
@@ -241,14 +263,19 @@ class BeatTracker:
         The song gets TRACK_PAD_S of silence in front: a song that slams in at 0:00 otherwise starts
         at the edge of the spectrogram / the network's context, and the tracker can take seconds to
         lock on (the guide's "cold start")."""
-        import torch
-        from beat_this.inference import Audio2Frames
         pad = int(round(self.pad_s * sr))
         yp = np.concatenate([np.zeros(pad, np.float32), np.asarray(y, np.float32)])
-        with torch.no_grad():
-            bl, dl = Audio2Frames.__call__(self.a2b, yp, sr)
-            beats, downbeats = self.a2b.frames2beats(bl, dl)
-            prob = torch.sigmoid(torch.as_tensor(bl).float()).cpu().numpy()
+        if self.net is not None:
+            bl, dl = self.net.logits(yp, sr)
+            beats, downbeats = ai_models.frames2beats(bl, dl)
+            prob = ai_models.sigmoid(bl)
+        else:
+            import torch
+            from beat_this.inference import Audio2Frames
+            with torch.no_grad():
+                bl, dl = Audio2Frames.__call__(self.a2b, yp, sr)
+                beats, downbeats = self.a2b.frames2beats(bl, dl)
+                prob = torch.sigmoid(torch.as_tensor(bl).float()).cpu().numpy()
         beats = np.asarray(beats, float) - pad / sr
         downbeats = np.asarray(downbeats, float) - pad / sr
         prob = prob[int(round(pad / sr * 50)):]  # Beat This! runs at 50 frames/s
@@ -256,10 +283,10 @@ class BeatTracker:
 
 
 def checkpoint_id(c: str) -> str:
-    """The Beat This! model as a short tag for cache names: a built-in name (final0) as it is, a .ckpt file as
-    <file name>-<content hash>, so a retrained file under the same name never reuses old results."""
+    """The Beat This! model as a short tag for cache names: a built-in name (final0) as it is, a .ckpt / .onnx file
+    as <file name>-<content hash>, so a retrained file under the same name never reuses old results."""
     p = Path(c)
-    if p.suffix.lower() == ".ckpt" and p.is_file():
+    if p.suffix.lower() in (".ckpt", ".onnx") and p.is_file():
         h = hashlib.sha1()
         with open(p, "rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -1872,7 +1899,7 @@ def build_parser():
     ap.add_argument("--exact-bpm", action="store_true", help="don't round BPMs to nice values when they fit")
     ap.add_argument("--mp3-to-ogg", action="store_true", help="also write an OGG copy of an MP3 (into the output folder) and time that")
     ap.add_argument("--keep-mp3", action="store_true", help=argparse.SUPPRESS)  # now the default
-    ap.add_argument("--device", default=None, help="cuda / cpu (default: auto)")
+    ap.add_argument("--device", default=None, help="gpu / cpu (default: the GPU when there is one)")
     ap.add_argument("--track-pad", type=float, default=TRACK_PAD_S,
                     help="seconds of silence put in front of the song for the beat tracker (default 0; "
                          "2 = the guide's cold-start fix, better on some songs, worse on others)")
@@ -1891,8 +1918,10 @@ def build_parser():
 
 
 def resolve_device(device: str | None) -> str:
-    """--device as given, else cuda when PyTorch sees an NVIDIA GPU. Imports torch (~3 s), so it is only
-    asked when a model actually runs: a song with cached drums and beats never loads PyTorch."""
+    """For the PyTorch fallback (no ONNX models installed, or a .ckpt model): --device as given, else cuda when
+    PyTorch sees an NVIDIA GPU. Imports torch (~3 s), so it is only asked when such a model actually runs."""
+    if device == "gpu":
+        device = None
     if device:
         return device
     import torch

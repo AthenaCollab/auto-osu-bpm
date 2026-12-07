@@ -6,14 +6,14 @@ click-tracked electronic music (which gets a single clean red line).
 
 ## Install (Windows)
 No Python, FFmpeg or other software needed, and no admin rights. You need Windows 10 or 11, an internet
-connection and about 5 GB of free disk space (about 2 GB without an NVIDIA card). An NVIDIA graphics card
-(GTX 10xx or newer) is optional; it makes timing much faster. Without one, AutoTimer runs on the CPU.
+connection and about 1 GB of free disk space. A graphics card (NVIDIA, AMD or Intel, with DirectX 12) is
+optional; it makes timing much faster. Without one, AutoTimer runs on the CPU.
 
 1. Download **[AutoTimer-Setup.exe](https://github.com/AthenaCollab/auto-osu-bpm/releases/latest/download/AutoTimer-Setup.exe)**
    and run it. If Windows shows "Windows protected your PC", click *More info → Run anyway* (the installer
    isn't code-signed). If your browser asks, choose *Keep*.
-2. Wait 5–20 minutes. It installs AutoTimer into `%LOCALAPPDATA%\Programs\AutoTimer` and downloads a private
-   copy of Python, PyTorch, the AI models and FFmpeg into that folder. Then it creates an **AutoTimer**
+2. Wait 3–10 minutes. It installs AutoTimer into `%LOCALAPPDATA%\Programs\AutoTimer` and downloads a private
+   copy of Python, ONNX Runtime, the AI models and FFmpeg into that folder (about 500 MB). Then it creates an **AutoTimer**
    shortcut on your desktop.
 3. Open **AutoTimer** from the desktop shortcut.
 
@@ -62,7 +62,7 @@ section's tempo. They are also listed, in osu! editor time, in the result and th
 | Octave-jump protection | folds short half-time / double-time sections back to the main tempo |
 | Drum separation | Demucs drum stem — slower but much better on dense mixes |
 | Half-speed beat tracking | (on by default) also tracks the beats on the song slowed to 0.5×, and keeps that result when it times the song with clearly fewer red lines. Helps fast metal; costs one extra tracking pass |
-| Beat model | Built-in (Beat This! `final0`) or a `.ckpt` you fine-tuned on your own osu! maps (see [training/README.md](training/README.md)) |
+| Beat model | Built-in (Beat This! `final0`) or an `.onnx` you fine-tuned on your own osu! maps (see [training/README.md](training/README.md)) |
 
 ## How it works
 FFmpeg decode (the song file is never changed) → Demucs drum stem →
@@ -147,8 +147,14 @@ Beat This! results are cached next to the drum stem, so a rerun of the same song
   finished red lines exactly, so it never changes where the beats are).
 
 ## Setup on another PC
-Run `Install AutoTimer.bat` (see Install). Options for `setup.ps1`: `-Cpu` installs the CPU build of PyTorch
-even with an NVIDIA card, `-NoShortcut` skips the desktop shortcut. Everything goes into `tools\` and `.venv\`.
+Run `Install AutoTimer.bat` (see Install). Option for `setup.ps1`: `-NoShortcut` skips the desktop shortcut.
+Everything goes into `tools\` (FFmpeg, Python, the AI models in `tools\models`) and `.venv\`.
+
+The AI models (Demucs, Beat This!) run on [ONNX Runtime](https://onnxruntime.ai) with DirectML: any DirectX 12
+GPU, else the CPU; `--cpu` forces the CPU. Up to v1.3 they ran on PyTorch (an update install removes it, which
+frees 2–4.5 GB). `training/export_onnx.py` makes the model files from the PyTorch originals and checks them
+against PyTorch; `tests/test_ai_models.py` checks the code around them (needs torch, demucs and beat_this,
+so it skips itself in a normal install).
 
 ## Tests
 `tests/make_synthetic.py` (drifting live drums, sudden 196 BPM blast, ritardando, drumless intro) and
@@ -231,4 +237,5 @@ Lorna Shore / Kardashev / Dream Theater reach ~79% / 46% / 42% at the mapper's l
 AutoTimer is MIT licensed (see `LICENSE`). It uses these projects, which are downloaded during setup and are not included in this repository:
 - [Beat This!](https://github.com/CPJKU/beat_this) by CPJKU: beat and downbeat tracking.
 - [Demucs](https://github.com/facebookresearch/demucs) by Meta: drum separation.
-- [librosa](https://librosa.org), [PyTorch](https://pytorch.org) and [FFmpeg](https://ffmpeg.org).
+- [librosa](https://librosa.org), [ONNX Runtime](https://onnxruntime.ai) and [FFmpeg](https://ffmpeg.org);
+  [PyTorch](https://pytorch.org) to export the models.

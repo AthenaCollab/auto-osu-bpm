@@ -33,23 +33,35 @@ Weakest area: fast live-drummer metal where the beat tracker hops between on- an
 
 Requirements: Windows and internet. **`Install AutoTimer.bat`** (runs `setup.ps1`) needs no Python or FFmpeg:
 it downloads `uv` into `tools\uv\`, a uv-managed Python 3.11 into `tools\python\` (includes tkinter),
-creates `.venv`, installs torch 2.5.1 (cu121 if an NVIDIA card is found, else the CPU build; `-Cpu` forces
-CPU), `requirements.txt`, FFmpeg (gyan.dev essentials) into `tools\ffmpeg\bin\`, pre-downloads the models,
-self-tests, deletes the uv cache and makes the desktop shortcut (`-NoShortcut` skips it). Re-running it
-repairs/continues. The venv points at `tools\python`, so moving the folder needs a re-run. Ideally an
-NVIDIA GPU (runs on a GTX 1050 Ti 4 GB; CPU works but Demucs is slow).
+creates `.venv`, installs `requirements.txt` (ONNX Runtime with DirectML, no PyTorch; an update uninstalls
+the torch / demucs / beat_this of v1.3 and older), FFmpeg (gyan.dev essentials) into `tools\ffmpeg\bin\`,
+downloads the two ONNX models from the `models-v1` release into `tools\models\`, self-tests, deletes the uv
+cache and makes the desktop shortcut (`-NoShortcut` skips it; `-Cpu` is accepted and ignored). Re-running it
+repairs/continues. The venv points at `tools\python`, so moving the folder needs a re-run. Any DirectX 12
+GPU (NVIDIA, AMD, Intel) speeds the models up; the CPU works but Demucs is slow (~70 s for a 3-min song).
 
 ```powershell
-& ".\Install AutoTimer.bat"                              # or: powershell -ExecutionPolicy Bypass -File setup.ps1 [-Cpu] [-NoShortcut]
+& ".\Install AutoTimer.bat"                              # or: powershell -ExecutionPolicy Bypass -File setup.ps1 [-NoShortcut]
 .\.venv\Scripts\pythonw.exe AutoTimer.pyw               # the app (or double-click AutoTime.bat)
 .\.venv\Scripts\python.exe auto_osu_bpm.py "song.mp3" --tempo-mult 2 --osu "map.osu"   # CLI
 .\.venv\Scripts\python.exe auto_osu_bpm.py --help
 ```
 
-- `torch==2.5.1` with **cu121** on purpose: newer CUDA builds dropped Pascal (GTX 10xx) cards.
-- First run downloads the Demucs `htdemucs` and Beat This! `final0` models. The Beat This download
-  failed on this machine because of an expired root certificate in Python's store; `BeatTracker` sets
-  `SSL_CERT_FILE` to `certifi`'s bundle to fix it.
+- **Models on ONNX** (`ai_models.py`): `tools\models\htdemucs.onnx` (174 MB) and `beat_this-final0.onnx` (83 MB),
+  made by `training\export_onnx.py` (needs torch + demucs + beat_this; checks the export against PyTorch). Only the
+  networks are ONNX; STFT / iSTFT, Demucs' 7.8 s chunking with 25 % overlap, Beat This!'s 1500-frame chunks and
+  peak picking are numpy ports, checked against the originals by `tests/test_ai_models.py` (skips without torch).
+  The Beat This! file takes the linear spectrogram: mel filterbank + log1p(1000 x) are inside it.
+- **DirectML**: `ep.dml.disable_graph_fusion = 1` is required. With DML's fused kernels htdemucs' output is noise
+  (found by comparing every intermediate tensor; each operator alone is right). Same speed without fusion.
+  A failed GPU session (e.g. VRAM taken by another run) falls back to the CPU.
+- **Results vs PyTorch**: stems match PyTorch on the CPU to <=1 LSB; PyTorch CUDA differs from both by ~32 LSB.
+  Beat This! beats are identical. Timings shift a little on every map (the pipeline reacts to tiny stem changes,
+  as it did between CPU and CUDA PyTorch before); 15-map bench mean hit10 23.7 -> 23.9 %, hit20 40.2 -> 40.0 %,
+  any-level 73.3 -> 71.3 %. Runs are deterministic (two fresh DirectML runs: identical stems and maps).
+  TIMING_VERSION was not bumped: cached stems / beats / saved timings stay valid.
+- With no ONNX model installed (or a `.ckpt` given) the engine falls back to the demucs / beat_this packages
+  (PyTorch) if they are installed, else it says to re-run the installer / convert the .ckpt.
 - The engine puts `tools\ffmpeg\bin` first on PATH at import (so Demucs sees it too). `ffmpeg_exe()` then
   uses PATH, then `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg*` (fresh winget installs).
 - The desktop shortcut "AutoTimer" points at `.venv\Scripts\pythonw.exe AutoTimer.pyw` (made by the installer
@@ -68,10 +80,11 @@ auto-osu-bpm/
   installer\             AutoTimer-Setup.exe source: Install-AutoTimer.ps1 (downloads releases/latest/download/AutoTimer.zip
                          into %LOCALAPPDATA%\Programs\AutoTimer, runs setup.ps1), Setup.cs (C# wrapper), build.ps1
                          (csc + git archive -> installer\dist\; upload both files to each new release)
-  setup.ps1              self-contained install: uv, Python 3.11, torch, requirements, FFmpeg, models, shortcut
-  tools\                 created by the installer (uv, python, ffmpeg); not in git
+  ai_models.py           Demucs + Beat This! on ONNX Runtime / DirectML (numpy around the exported networks)
+  setup.ps1              self-contained install: uv, Python 3.11, requirements, FFmpeg, ONNX models, shortcut
+  tools\                 created by the installer (uv, python, ffmpeg, models); not in git
   docs\index.html        GitHub Pages download page
-  requirements.txt       demucs 4.0.1, librosa, soundfile, scipy, numpy, beat_this (GitHub zip), tkinterdnd2, pillow
+  requirements.txt       librosa, soundfile, scipy, numpy, soxr, onnxruntime-directml 1.24.4, tkinterdnd2, pillow
   settings.json          app settings (written by the app; per user)
   autotimer.log          app errors (pythonw has no console - see §6)
   README.md              end-user guide
@@ -80,7 +93,8 @@ auto-osu-bpm/
   tests/                 generators, scorers, benchmarks, GUI drivers (§7)
   training\              fine-tune Beat This! on osu! maps: export_osu_dataset.py (+ osudb.py) -> osu_beats.zip,
                          AutoTimer_finetune.ipynb (Colab; built by make_notebook.py), README.md = steps.
-                         Result: a .ckpt for --checkpoint / the app's Beat model picker (cache tag = name + file hash)
+                         Result: a .ckpt + its .onnx (export_onnx.py, run by the notebook) for --checkpoint / the
+                         app's Beat model picker (cache tag = name + file hash). The app runs .onnx; .ckpt needs torch
   tests/out/, tests/bench_out/   test outputs (scratch, safe to delete)
 ```
 
@@ -113,16 +127,16 @@ In order. Function names are in `auto_osu_bpm.py`.
    they are (an optional `--mp3-to-ogg` copy goes to the output folder, never the song folder).
 3. **Saved timing?** — `library_file` / `load_saved_timing`: same audio bytes + same timing settings +
    same `TIMING_VERSION` → reuse and jump to step 14 (§5.8). Otherwise:
-4. **Drum stem** — `separate_drums`: `python -m demucs.separate -n htdemucs --two-stems drums --shifts 0` (GPU, CPU
-   fallback; `--cpu` forces CPU for everything), cached. **Demucs bypass** (guide v5, `demucs_smeared`):
+4. **Drum stem** — `separate_drums` → `ai_models.separate_drums`: what `demucs.separate -n htdemucs --two-stems drums
+   --shifts 0` does, on ONNX Runtime (GPU via DirectML, CPU fallback; `--cpu` forces CPU for everything), cached. **Demucs bypass** (guide v5, `demucs_smeared`):
    if the stem's transient sharpness (p99 / mean onset strength) < 0.75 × the mix's, Demucs smeared the
    attacks (chiptune / synth / no drums) → drums dropped, mix only (`--no-demucs-bypass` to keep them).
    Bench stems are 1.5–2.5× sharper than their mixes; `tests/make_chiptune.py` is the case it is for.
 5. **Adaptive blend** — `adaptive_blend`: per 0.25 s, 80% drums + 20% mix where the drums make up a real
    share of the sound (judged relative to the mix, so quiet drums still count), 100% mix elsewhere.
    `--blend abs` = guide v5's absolute −30 dBFS floor (`abs_blend`, cache name `blendabs`).
-6. **Beat tracking** — `CachedTracker` → Beat This! (`Audio2Beats`, `dbn=False` so tempo can move
-   freely) on the blend (`--track-on auto`). Beats + downbeats; cached per song (`beats_<name>_<ckpt>_v1.npz`).
+6. **Beat tracking** — `CachedTracker` → Beat This! (`ai_models.BeatThis` = `Audio2Beats` with `dbn=False` so
+   tempo can move freely, on ONNX Runtime) on the blend (`--track-on auto`). Beats + downbeats; cached per song (`beats_<name>_<ckpt>_v1.npz`).
    With `--speed auto` (default) it also tracks `half_speed(blend)` (resample to 22.05 kHz +
    `librosa.effects.time_stretch(rate=0.5)`, beat times × 0.5). `track_level` compares `rough_bpm` of
    both to get `level` (0.5/1/2 = how fast the half-speed count is vs normal). Steps 7–13 run on both

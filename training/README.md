@@ -42,20 +42,22 @@ What the notebook does:
 | 4 | Separates the drums with Demucs, as the app does, and builds the signal the app feeds the tracker (80% drums where they play). It also makes spectrograms of that signal and of the plain mix, with ±20% tempo and ±2 semitone copies. |
 | 5 | Checks every map against the original model: drops maps whose timing doesn't match the music, corrects small per-map offsets, and saves `label_check.csv` to Drive. |
 | 6 | Fine-tunes from `final0` (learning rate 1e-4, 20 epochs) and keeps the epoch with the best validation score. |
-| 7 | Saves `MyDrive/AutoTimer/autotimer_osu.ckpt` and prints the original model and the fine-tuned model side by side on held-out songs. |
+| 7 | Saves `MyDrive/AutoTimer/autotimer_osu.onnx` (and the PyTorch `.ckpt`) and prints the original model and the fine-tuned model side by side on held-out songs. |
 
 ## 3. Use it
 
-- Download `autotimer_osu.ckpt` from Drive.
+- Download `autotimer_osu.onnx` from Drive (step 7 exports it next to `autotimer_osu.ckpt`; AutoTimer runs
+  without PyTorch, so it needs the `.onnx`. An older `.ckpt` converts with
+  `python training/export_onnx.py beat_this autotimer_osu.ckpt` in an environment with torch and beat_this).
 - In AutoTimer, go to **Beat model → Choose...** and pick the file. **Built-in** switches back.
-- Command line: `--checkpoint path\to\autotimer_osu.ckpt`.
+- Command line: `--checkpoint path\to\autotimer_osu.onnx`.
 
 Timings made with the new model are cached separately from the built-in model's timings.
 
 Check that it really is better with the benchmark (the benchmark maps were never trained on):
 
 ```powershell
-$env:AT_ARGS = "--checkpoint C:\path\to\autotimer_osu.ckpt"
+$env:AT_ARGS = "--checkpoint C:\path\to\autotimer_osu.onnx"
 .venv\Scripts\python.exe tests\bench.py run "$env:LOCALAPPDATA\osu!\Songs" tests\bench_out\ft all
 .venv\Scripts\python.exe tests\bench.py score "$env:LOCALAPPDATA\osu!\Songs" tests\bench_out\ft all
 ```

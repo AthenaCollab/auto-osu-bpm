@@ -69,7 +69,9 @@ RUNS.mkdir(parents=True, exist_ok=True)
 
 code(r"""
 #@title 2. Install Beat This!, Demucs and helpers (2 min)
-!pip -q install "beat_this @ https://github.com/CPJKU/beat_this/archive/main.zip" pytorch_lightning pedalboard demucs mir_eval soxr
+!pip -q install "beat_this @ https://github.com/CPJKU/beat_this/archive/main.zip" pytorch_lightning pedalboard demucs mir_eval soxr onnx
+!wget -q -O /content/ai_models.py https://raw.githubusercontent.com/AthenaCollab/auto-osu-bpm/main/ai_models.py
+!wget -q -O /content/export_onnx.py https://raw.githubusercontent.com/AthenaCollab/auto-osu-bpm/main/training/export_onnx.py
 !wget -q -O /content/auto_osu_bpm.py https://raw.githubusercontent.com/AthenaCollab/auto-osu-bpm/main/auto_osu_bpm.py
 !wget -q -O /content/redlines.py https://raw.githubusercontent.com/AthenaCollab/auto-osu-bpm/main/redlines.py
 print("ok")
@@ -294,7 +296,7 @@ print("best val F-measure:", ckpt_cb.best_model_score)
 ''')
 
 code(r'''
-#@title 7. Save autotimer_osu.ckpt to Drive + compare with the original model on the validation songs
+#@title 7. Save autotimer_osu.onnx (+ .ckpt) to Drive + compare with the original model on the validation songs
 import mir_eval, pandas as pd
 from beat_this.inference import Spect2Frames
 from beat_this.model.postprocessor import Postprocessor
@@ -306,6 +308,8 @@ hp_out = json.loads(json.dumps(dict(full["hyper_parameters"]), default=float))
 OUT = Path(DRIVE_DIR) / "autotimer_osu.ckpt"
 torch.save({"state_dict": full["state_dict"], "hyper_parameters": hp_out}, OUT)
 print("saved", OUT, f"({OUT.stat().st_size / 1e6:.0f} MB) from", best)
+!python /content/export_onnx.py beat_this "{OUT}"
+print("saved", OUT.with_suffix(".onnx"), "(what AutoTimer uses: it runs without PyTorch)")
 
 val = [l.split("\t")[0] for l in (DATA / "annotations/osu_app/single.split").read_text().splitlines()
        if l.strip().endswith("\tval")]
@@ -329,20 +333,21 @@ for ds, label in (("osu_app", "drum blend (what the app uses)"), ("osu_mix", "pl
     t = pd.DataFrame({"original final0": evaluate("final0", ds), "fine-tuned": evaluate(str(OUT), ds)})
     print(f"\n{len(val)} validation songs, {label}:")
     display(t.style.format("{:.1%}"))
-print("\nNext: download autotimer_osu.ckpt from", DRIVE_DIR, "and pick it in AutoTimer (Settings > Beat model > Choose...).")
+print("\nNext: download autotimer_osu.onnx from", DRIVE_DIR, "and pick it in AutoTimer (Settings > Beat model > Choose...).")
 ''')
 
 md(r"""
 ## Use the model
-1. In Google Drive, download `AutoTimer/autotimer_osu.ckpt` (about 80 MB).
+1. In Google Drive, download `AutoTimer/autotimer_osu.onnx` (about 80 MB). The `.ckpt` next to it is the
+   PyTorch original, for further training; AutoTimer itself has no PyTorch.
 2. Put it in your AutoTimer folder (anywhere works).
 3. AutoTimer → **Beat model → Choose...** → pick the file. **Built-in** switches back.
-   Command line: `python auto_osu_bpm.py song.mp3 --checkpoint autotimer_osu.ckpt`.
+   Command line: `python auto_osu_bpm.py song.mp3 --checkpoint autotimer_osu.onnx`.
 
 Results made with the new model are saved separately from the built-in model's, so you can compare both.
 
 **Is it better?** Step 7 compares on held-out songs, but the real test is AutoTimer's benchmark (red lines
-vs mappers, within 10 ms): `AT_ARGS="--checkpoint autotimer_osu.ckpt" python tests/bench.py run ...`.
+vs mappers, within 10 ms): `AT_ARGS="--checkpoint autotimer_osu.onnx" python tests/bench.py run ...`.
 The benchmark maps were kept out of the training data.
 """)
 

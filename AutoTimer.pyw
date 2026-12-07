@@ -685,7 +685,7 @@ class AutoTimer:
         self.model_lbl.config(text=Path(path).name if path else "Built-in (Beat This! final0)")
 
     def browse_model(self):
-        p = self._ask(filedialog.askopenfilename, title="Choose a Beat This! model", filetypes=[("Beat model", "*.ckpt")],
+        p = self._ask(filedialog.askopenfilename, title="Choose a Beat This! model", filetypes=[("Beat model", "*.onnx *.ckpt")],
                       initialdir=str(Path(self.beat_model.get()).parent) if self.beat_model.get() else str(APP))
         if p:
             self._set_model(p)
