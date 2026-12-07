@@ -33,17 +33,11 @@ def song(name: str, out: Path) -> np.ndarray:
 
 def timing(mix, beats_s, downbeats_s):
     """Beats -> red lines, as main() does it with --no-demucs (default settings)."""
-    # shortcut: mirrors main()'s --no-demucs path by hand (auto_osu_bpm.py:2288-2331); call an engine function
-    # instead once main() is split (pre-Rust step 5)
     a = e.build_parser().parse_args(["song.wav", "--no-demucs"])
     b = np.asarray(beats_s, float)
-    sn = e.Snapper(mix)
-    segs, kinds, beats, _, snapped, bpm = e.time_beats(b, e.downbeat_mask(b, np.asarray(downbeats_s, float)),
-                                                       mix, None, [sn], sn, a, len(mix) / e.SR, quiet=True)
-    if a.steps and a.mode != "live":
-        segs = e.merge_steady(segs, beats * 1000.0, snapped, a.drift, strict=False, max_out=a.steps_out,
-                              nice=not a.exact_bpm, check_tol=a.drift * a.steps_tol)
-    return segs, kinds, beats, snapped, bpm
+    mask = e.downbeat_mask(b, np.asarray(downbeats_s, float))
+    segs, kinds, _, beats, _, snapped, _, _ = e.tracked_to_timing(b, mask, None, mix, None, a, len(mix) / e.SR)
+    return segs, kinds, beats, snapped, e.main_bpm(beats * 1000.0, snapped)
 
 
 def texts(segs, tmp: Path):

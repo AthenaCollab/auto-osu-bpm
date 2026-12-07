@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""
+r"""
 auto_osu_bpm - automatic variable-tempo timing (red lines) for osu! and StepMania/ArrowVortex.
 
 Pipeline
@@ -46,7 +46,7 @@ SEL_BONUS = 0.02            # --select window: score bonus of the reference trac
 
 
 # --------------------------------------------------------------------------- audio io
-# FFmpeg that the installer put next to the app (toolsfmpegin) wins, and goes on PATH for Demucs too.
+# FFmpeg that the installer put next to the app (tools\ffmpeg\bin) wins, and goes on PATH for Demucs too.
 _LOCAL_FF = Path(__file__).resolve().parent / "tools" / "ffmpeg" / "bin"
 if (_LOCAL_FF / "ffmpeg.exe").is_file():
     import os as _os
@@ -60,8 +60,8 @@ def ffmpeg_exe() -> str:
         hits = glob.glob(os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg*\*\bin\ffmpeg.exe"))
         exe = hits[0] if hits else None
     if not exe:
-        sys.exit("FFmpeg not found. Run 'Install AutoTimer.bat' again (it downloads FFmpeg), "
-                 "or install it with:  winget install Gyan.FFmpeg")
+        raise FileNotFoundError("FFmpeg not found. Run 'Install AutoTimer.bat' again (it downloads FFmpeg), "
+                                "or install it with:  winget install Gyan.FFmpeg")
     return exe
 
 
@@ -161,7 +161,8 @@ def separate_drums(wav: Path, work: Path, device: str) -> Path:
 
 def load_mono(path: Path) -> np.ndarray:
     y, sr = sf.read(str(path), dtype="float32", always_2d=True)
-    assert sr == SR, f"{path} is {sr} Hz, expected {SR}"
+    if sr != SR:
+        raise ValueError(f"{path} is {sr} Hz, expected {SR}")
     return y.mean(axis=1)
 
 
@@ -213,7 +214,6 @@ def checkpoint_id(c: str) -> str:
 
 class CachedTracker:
     """Loads Beat This! only when a result isn't cached in the work folder (reruns skip the model)."""
-    VERSION = 2  # unused: the cache file suffix is self.ver (set from pad_s in __init__)
 
     def __init__(self, device: str, checkpoint: str, work: Path, pad_s: float = 2.0):
         self.device, self.checkpoint, self.work, self.t = device, checkpoint, work, None
@@ -263,7 +263,7 @@ def rough_bpm(b: np.ndarray, d: np.ndarray, mix: np.ndarray) -> float:
     b, m, _ = silence_gate(b, m, mix, -45.0)
     if len(b) < 8:
         return 0.0
-    b, m = clean_beats(b, m)
+    b, m, _ = clean_beats(b, m)
     b, m, _ = octave_fix(b, m)
     return main_bpm(b * 1000.0, np.ones(len(b), bool))
 
@@ -357,7 +357,7 @@ def to_level(sb, sm, ratio: float):
         mids = ((sb[:-1] + sb[1:]) / 2)[ok]
         b = np.concatenate([sb, mids]); m = np.concatenate([sm, np.zeros(len(mids), bool)])
         own = np.concatenate([np.ones(len(sb), bool), np.zeros(len(mids), bool)])
-        o = np.argsort(b)
+        o = np.argsort(b, kind="stable")
         return b[o], m[o], own[o]
     if ratio < 0.75:
         par = 0 if sm[0::2].sum() >= sm[1::2].sum() else 1
@@ -366,7 +366,7 @@ def to_level(sb, sm, ratio: float):
 
 
 def window_select(cands, env, et, dur: float, win: float = SEL_WINDOW_S, w_ai: float = SEL_W_AI,
-                  base_bonus: float = 0.02, dsp_thresh: float = DSP_CONF, dsp: bool = True, log=print):
+                  base_bonus: float = 0.02, dsp_thresh: float = DSP_CONF, dsp: bool = True):
     """Guide v5's universal hybrid tracker: per `win`-second window keep the tracking whose beats score
     best on w_ai x tracker confidence + (1 - w_ai) x physical transient alignment (so a confidently wrong
     pass can't win), the first candidate (the reference) getting a small bonus. All candidates are first
@@ -481,17 +481,17 @@ def fuse_gaps(pb, pm, sb, sm, gap: float = 2.0, duration: float = 0.0):
                 keep_m.append(sm[sel])
     b = np.concatenate(keep_b)
     m = np.concatenate(keep_m)
-    o = np.argsort(b)
+    o = np.argsort(b, kind="stable")
     return b[o], m[o]
 
 
 def clean_beats(b: np.ndarray, m: np.ndarray, win: int = 9, sn: np.ndarray | None = None):
     """Remove spurious extra beats and fill single/double missed beats.
     Uses a running median of inter-beat intervals, so sustained tempo changes survive.
-    `sn` (optional, e.g. the snapped flags) is carried along; inserted beats get False."""
+    `sn` (optional, e.g. the snapped flags) is carried along; inserted beats get False.
+    Returns (beats, mask, sn)."""
     from scipy.ndimage import median_filter
-    carry = sn is not None
-    if not carry:
+    if sn is None:
         sn = np.zeros(len(b), bool)
     for _ in range(3):
         if len(b) < 4:
@@ -531,25 +531,9 @@ def clean_beats(b: np.ndarray, m: np.ndarray, win: int = 9, sn: np.ndarray | Non
         b = np.concatenate(nb)
         m = np.concatenate(nm)
         sn = np.concatenate(ns)
-        o = np.argsort(b)
+        o = np.argsort(b, kind="stable")
         b, m, sn = b[o], m[o], sn[o]
-    return (b, m, sn) if carry else (b, m)
-
-
-def apply_tempo_mult(b, m, mult: float):
-    if mult == 1:
-        return b, m
-    if mult == 2:
-        mid = (b[:-1] + b[1:]) / 2
-        nb = np.concatenate([b, mid])
-        nm = np.concatenate([m, np.zeros(len(mid), bool)])
-        o = np.argsort(nb)
-        return nb[o], nm[o]
-    if mult == 0.5:
-        first_db = int(np.argmax(m)) if m.any() else 0
-        start = first_db % 2
-        return b[start::2], m[start::2]
-    raise ValueError("--tempo-mult must be 0.5, 1 or 2")
+    return b, m, sn
 
 
 def adaptive_blend(mix: np.ndarray, drums: np.ndarray):
@@ -598,7 +582,7 @@ def octave_fix(b, m):
     if len(b) < 16:
         return b, m, 0
     ibi = np.diff(b)
-    o = np.argsort(ibi)
+    o = np.argsort(ibi, kind="stable")
     cw = np.cumsum(ibi[o])
     ref = ibi[o][np.searchsorted(cw, cw[-1] / 2)]  # time-weighted median = main tempo
     ratio = median_filter(ibi, size=9, mode="nearest") / ref
@@ -653,7 +637,7 @@ def fill_from(pb, pm, sb, sm, ratio: float, duration: float):
         mids = (sb[:-1] + sb[1:]) / 2
         mids = mids[np.diff(sb) < 1.5]
         sb2 = np.concatenate([sb, mids]); sm2 = np.concatenate([sm, np.zeros(len(mids), bool)])
-        o = np.argsort(sb2); sb2, sm2 = sb2[o], sm2[o]
+        o = np.argsort(sb2, kind="stable"); sb2, sm2 = sb2[o], sm2[o]
     elif ratio < 0.75:
         par = 0 if sm[0::2].sum() >= sm[1::2].sum() else 1  # keep the parity holding the downbeats
         sb2, sm2 = sb[par::2], sm[par::2]
@@ -661,7 +645,7 @@ def fill_from(pb, pm, sb, sm, ratio: float, duration: float):
         sb2, sm2 = sb, sm
     keep = pb >= t_run
     b = np.concatenate([sb2, pb[keep]]); m = np.concatenate([sm2, pm[keep]])
-    o = np.argsort(b)
+    o = np.argsort(b, kind="stable")
     return b[o], m[o]
 
 
@@ -943,25 +927,24 @@ def merge_steady(segs, t_ms, snapped, tol, strict=True, max_out=0.05, nice=False
             i += 1
             continue
         lo, hi = a.start_beat, b.start_beat + b.n
-        if True:
-            t, sn = t_ms[lo:hi + 1], snapped[lo:hi + 1]
-            fit = steady_fit(t, sn, tol, max_out=max_out, strict=strict, check_tol=check_tol) if sn.sum() >= 8 else None
-            if fit is None:
-                i += 1
-                continue
-            L, c, k, inl = fit
-            if nice:
-                base90 = np.percentile(np.abs(t[inl] - (c + k[inl] * L)), 90)
-                for step in (1.0, 0.5, 0.25, 0.05, 0.01):
-                    Lc = 60000.0 / (round(60000.0 / L / step) * step)
-                    cc = float(np.median(t[inl] - k[inl] * Lc))
-                    if np.percentile(np.abs(t[inl] - (cc + k[inl] * Lc)), 90) <= base90 + 0.5:
-                        L, c = Lc, cc
-                        break
-            T0 = int(round(c + k[0] * L))
-            err = float(np.percentile(np.abs(t[inl] - (c + k[inl] * L)), 95))
-            segs[i] = Segment(lo, hi - lo, T0, L, a.meter, a.on_downbeat, round(err, 2))
-            del segs[i + 1]
+        t, sn = t_ms[lo:hi + 1], snapped[lo:hi + 1]
+        fit = steady_fit(t, sn, tol, max_out=max_out, strict=strict, check_tol=check_tol) if sn.sum() >= 8 else None
+        if fit is None:
+            i += 1
+            continue
+        L, c, k, inl = fit
+        if nice:
+            base90 = np.percentile(np.abs(t[inl] - (c + k[inl] * L)), 90)
+            for step in (1.0, 0.5, 0.25, 0.05, 0.01):
+                Lc = 60000.0 / (round(60000.0 / L / step) * step)
+                cc = float(np.median(t[inl] - k[inl] * Lc))
+                if np.percentile(np.abs(t[inl] - (cc + k[inl] * Lc)), 90) <= base90 + 0.5:
+                    L, c = Lc, cc
+                    break
+        T0 = int(round(c + k[0] * L))
+        err = float(np.percentile(np.abs(t[inl] - (c + k[inl] * L)), 95))
+        segs[i] = Segment(lo, hi - lo, T0, L, a.meter, a.on_downbeat, round(err, 2))
+        del segs[i + 1]
     return segs
 
 
@@ -1281,7 +1264,7 @@ def repair_beats(b, m, sn, snappers, latency, win: int = 9):
         b = np.concatenate([b[keep]] + add_b)
         m = np.concatenate([m[keep]] + z)
         sn = np.concatenate([sn[keep]] + z)
-        o = np.argsort(b)
+        o = np.argsort(b, kind="stable")
         b, m, sn = b[o], m[o], sn[o]
         return True
 
@@ -1312,7 +1295,7 @@ def repair_beats(b, m, sn, snappers, latency, win: int = 9):
             changed = True
         if fix_slips():
             changed = True
-            o = np.argsort(b)
+            o = np.argsort(b, kind="stable")
             b, m, sn = b[o], m[o], sn[o]
         if not changed:
             break
@@ -1323,7 +1306,7 @@ def repair_beats(b, m, sn, snappers, latency, win: int = 9):
                 if t is not None:
                     b[k], sn[k] = t + latency, True
                     break
-        o = np.argsort(b)
+        o = np.argsort(b, kind="stable")
         b, m, sn = b[o], m[o], sn[o]
     return b, m, sn, total
 
@@ -1345,7 +1328,7 @@ def main_bpm(beats_ms: np.ndarray, snapped: np.ndarray) -> float:
     mode = float(bins[int(np.argmax(gaussian_filter1d(h, 3)))] + 0.25)
     sel = np.abs(x / mode - 1) < 0.04
     if sel.sum() >= 4:
-        o = np.argsort(x[sel])
+        o = np.argsort(x[sel], kind="stable")
         cw = np.cumsum(w[sel][o])
         mode = float(x[sel][o][np.searchsorted(cw, cw[-1] / 2)])
     return mode
@@ -1882,29 +1865,6 @@ SliderTickRate:1
 
 
 # --------------------------------------------------------------------------- main
-def grid_points(segs, dur_ms: float, mult: float = 1.0) -> np.ndarray:
-    """Every beat (ms) of the red lines' grid, with the BPM multiplied by `mult`."""
-    out = []
-    for i, g in enumerate(segs):
-        stop = segs[i + 1].time_ms if i + 1 < len(segs) else dur_ms
-        L = g.beat_len / mult
-        out.append(np.arange(g.time_ms, stop - 0.5 * L, L))
-    return np.concatenate(out) if out else np.zeros(0)
-
-
-def grid_fit(pts_ms: np.ndarray, env: np.ndarray, et: np.ndarray, lo: float, hi: float) -> float:
-    """How well a grid sits on the drums between lo and hi (ms): mean drum-onset strength at its beats
-    (+/-8 ms), relative to the song's typical onset strength."""
-    from scipy.ndimage import maximum_filter1d
-    dt = et[1] - et[0]
-    emax = maximum_filter1d(env, size=int(0.016 / dt) | 1)
-    p = pts_ms[(pts_ms >= lo) & (pts_ms <= hi)]
-    if len(p) < 8:
-        return 0.0
-    k = np.clip(np.round(p / 1000 / dt).astype(int), 0, len(emax) - 1)
-    return float(emax[k].mean() / (np.mean(env) + 1e-9))
-
-
 def time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur, quiet=False):
     """Tracked beats -> red lines: silence gate, clean-up, octave fix, snap, repair, red lines, main-BPM
     baseline and drum check. Returns (segs, kinds, beats, mask, snapped, main BPM)."""
@@ -1915,7 +1875,7 @@ def time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur, quiet=False):
         log(f"[gate] dropped {gated} beats in silence (< {a.silence_db:g} dB)")
     if not a.no_clean:
         n0 = len(beats)
-        beats, mask = clean_beats(beats, mask)
+        beats, mask, _ = clean_beats(beats, mask)
         if len(beats) != n0:
             log(f"[clean] {n0} -> {len(beats)} beats (missed/extra beats fixed)")
     if not a.no_octave_fix:
@@ -1937,7 +1897,7 @@ def time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur, quiet=False):
         progress(80, "Snapping to transients")
         # drum stem first (clean even when quiet), full mix where the stem has no hit
         beats, snapped = snap_beats(beats, snappers, a.snap_window / 1000, a.snap_latency / 1000)
-        o = np.argsort(beats)
+        o = np.argsort(beats, kind="stable")
         beats, mask, snapped = beats[o], mask[o], snapped[o]
         if not a.no_clean:  # snapping can expose doubled beats; repair once more
             n0 = len(beats)
@@ -1974,6 +1934,60 @@ def time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur, quiet=False):
             log(f"[intro] unclear beginning: {nin} red line(s) replaced by the first solid section's tempo "
                 f"({segs[0].bpm:.2f} BPM) carried back to {segs[0].time_ms / 1000:.2f} s (was {t0 / 1000:.2f} s)")
     return segs, kinds, beats, mask, snapped, song_bpm
+
+
+def tracked_to_timing(beats, mask, half_cand, mix, drums, a, dur):
+    """Tracked beats -> finished red lines, no AI model involved: fill the song start from the other tracking,
+    time the normal (and half-speed, half_cand = (beats, mask, level) or None) tracking, keep the half-speed one
+    when it needs clearly fewer red lines (--speed auto), then join steady steps.
+    Returns (segs, kinds, raw beats, beats, mask, snapped, level, used_half)."""
+    level = 1.0
+    raw_n, raw_nm = beats.copy(), mask.copy()
+    snappers = [Snapper(y) for y in (drums, mix) if y is not None]
+    ref_sn = Snapper(drums if drums is not None else mix)
+    if half_cand is not None:
+        # half-speed tracking often finds nothing in quiet / drumless intros and breaks, normal
+        # speed sometimes misses a stretch the other gets: each fills the other's gaps
+        hb, hm, lv = half_cand
+        n0, h0 = len(beats), len(hb)
+        beats, mask = fill_from(beats, mask, hb, hm, 1.0 / lv, dur)
+        hb, hm = fill_from(hb, hm, raw_n, raw_nm, lv, dur)
+        half_cand = (hb, hm, lv)
+        if len(beats) != n0 or len(hb) != h0:
+            print(f"[beat_this] song start filled from the other tracking: {len(beats) - n0:+d} normal, {len(hb) - h0:+d} half-speed beats")
+    used_half = half_cand is not None and a.speed == "half"
+    if used_half:
+        beats, mask, level = half_cand
+    raw = beats.copy()
+    segs, kinds, beats, mask, snapped, song_bpm = time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur)
+    if half_cand is not None and a.speed == "auto" and len(half_cand[0]) >= 4:
+        hb, hm, lv = half_cand
+        h = time_beats(hb, hm, mix, drums, snappers, ref_sn, a, dur, quiet=True)
+        # judged after both trackings have locked on: the filled-in song start is a guess in both
+        # and would otherwise tip the choice (Azgaja)
+        cut = max(first_run_start(raw), first_run_start(hb))
+        span = max(1.0, dur - cut) / 60
+        lpm_n = sum(g.time_ms >= cut * 1000 for g in segs) / span
+        lpm_h = sum(g.time_ms >= cut * 1000 for g in h[0]) / span
+        sn_n = float(np.mean(snapped[beats >= cut])) if (beats >= cut).any() else float(np.mean(snapped))
+        sn_h = float(np.mean(h[4][h[2] >= cut])) if (h[2] >= cut).any() else float(np.mean(h[4]))
+        # half-speed wins when it needs clearly fewer red lines without losing drum-hit snaps
+        use_half = lpm_h < HALF_LPM_RATIO * lpm_n and sn_h - sn_n > -HALF_SNAP_DROP
+        print(f"[speed] normal: {lpm_n:.1f} lines/min, {sn_n:.0%} snapped | half: {lpm_h:.1f} lines/min, "
+              f"{sn_h:.0%} snapped -> using {'half' if use_half else 'normal'}-speed tracking")
+        if use_half:
+            # how fast the half-speed result counts vs the normal one, from the finished timings
+            lv = track_level(song_bpm, h[5])
+            raw, level, used_half = hb.copy(), lv, True
+            segs, kinds, beats, mask, snapped, song_bpm = h
+    if a.steps and a.mode != "live":
+        # after the speed choice (it counts red lines per minute; joining first flipped it on Kardashev)
+        n0 = len(segs)
+        segs = merge_steady(segs, beats * 1000.0, snapped, a.drift, strict=False, max_out=a.steps_out,
+                            nice=not a.exact_bpm, check_tol=a.drift * a.steps_tol)
+        if len(segs) != n0:
+            print(f"[steps] {n0} -> {len(segs)} red lines: neighbours one steady tempo explains within the snap noise joined")
+    return segs, kinds, raw, beats, mask, snapped, level, used_half
 
 
 def beat_confidence(beats_s, conf, conf_dt: float) -> np.ndarray:
@@ -2173,7 +2187,10 @@ def main(argv=None):
         import torch
         a.device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    map_audio, mix_wav = prepare_audio(src, out_dir, work, a.mp3_to_ogg)
+    try:
+        map_audio, mix_wav = prepare_audio(src, out_dir, work, a.mp3_to_ogg)
+    except FileNotFoundError as ex:
+        sys.exit(str(ex))
     mix = load_mono(mix_wav)
     dur = len(mix) / SR
     print(f"[audio] {map_audio.name}: {dur:.1f} s  (device: {a.device})")
@@ -2285,50 +2302,7 @@ def main(argv=None):
         if len(beats) < 4:
             sys.exit("too few beats detected - is the file silent or very short?")
 
-        snappers = [Snapper(y) for y in (drums, mix) if y is not None]
-        ref_sn = Snapper(drums if drums is not None else mix)
-        if half_cand is not None:
-            # half-speed tracking often finds nothing in quiet / drumless intros and breaks, normal
-            # speed sometimes misses a stretch the other gets: each fills the other's gaps
-            hb, hm, lv = half_cand
-            n0, h0 = len(beats), len(hb)
-            beats, mask = fill_from(beats, mask, hb, hm, 1.0 / lv, dur)
-            hb, hm = fill_from(hb, hm, raw_n, raw_nm, lv, dur)
-            half_cand = (hb, hm, lv)
-            if len(beats) != n0 or len(hb) != h0:
-                print(f"[beat_this] song start filled from the other tracking: {len(beats) - n0:+d} normal, {len(hb) - h0:+d} half-speed beats")
-        used_half = half_cand is not None and a.speed == "half"
-        if used_half:
-            beats, mask, level = half_cand
-        raw = beats.copy()
-        segs, kinds, beats, mask, snapped, song_bpm = time_beats(beats, mask, mix, drums, snappers, ref_sn, a, dur)
-        if half_cand is not None and a.speed == "auto" and len(half_cand[0]) >= 4:
-            hb, hm, lv = half_cand
-            h = time_beats(hb, hm, mix, drums, snappers, ref_sn, a, dur, quiet=True)
-            # judged after both trackings have locked on: the filled-in song start is a guess in both
-            # and would otherwise tip the choice (Azgaja)
-            cut = max(first_run_start(raw), first_run_start(hb))
-            span = max(1.0, dur - cut) / 60
-            lpm_n = sum(g.time_ms >= cut * 1000 for g in segs) / span
-            lpm_h = sum(g.time_ms >= cut * 1000 for g in h[0]) / span
-            sn_n = float(np.mean(snapped[beats >= cut])) if (beats >= cut).any() else float(np.mean(snapped))
-            sn_h = float(np.mean(h[4][h[2] >= cut])) if (h[2] >= cut).any() else float(np.mean(h[4]))
-            # half-speed wins when it needs clearly fewer red lines without losing drum-hit snaps
-            use_half = lpm_h < HALF_LPM_RATIO * lpm_n and sn_h - sn_n > -HALF_SNAP_DROP
-            print(f"[speed] normal: {lpm_n:.1f} lines/min, {sn_n:.0%} snapped | half: {lpm_h:.1f} lines/min, "
-                  f"{sn_h:.0%} snapped -> using {'half' if use_half else 'normal'}-speed tracking")
-            if use_half:
-                # how fast the half-speed result counts vs the normal one, from the finished timings
-                lv = track_level(song_bpm, h[5])
-                raw, level, used_half = hb.copy(), lv, True
-                segs, kinds, beats, mask, snapped, song_bpm = h
-        if a.steps and a.mode != "live":
-            # after the speed choice (it counts red lines per minute; joining first flipped it on Kardashev)
-            n0 = len(segs)
-            segs = merge_steady(segs, beats * 1000.0, snapped, a.drift, strict=False, max_out=a.steps_out,
-                                nice=not a.exact_bpm, check_tol=a.drift * a.steps_tol)
-            if len(segs) != n0:
-                print(f"[steps] {n0} -> {len(segs)} red lines: neighbours one steady tempo explains within the snap noise joined")
+        segs, kinds, raw, beats, mask, snapped, level, used_half = tracked_to_timing(beats, mask, half_cand, mix, drums, a, dur)
         src_c = conf_src.get("half" if used_half else "normal")
         if src_c is not None:
             try:
@@ -2337,6 +2311,8 @@ def main(argv=None):
                 print(f"[radar] tracker confidence unavailable: {e}")
         save_timing(lib_path, src, lib_settings, segs, kinds, raw, beats, mask, snapped, level, conf, conf_dt)
         print(f"[saved] timing saved for next time: {lib_path.name}")
+    if not segs:
+        sys.exit("no steady beats found - nothing to time (is the song mostly silence?)")
     mult = a.tempo_mult / level  # BPM fix is relative to the normal-speed count
     base_bpm = main_bpm(beats * 1000.0, snapped) * mult
     print(f"[tempo] song's main BPM: {base_bpm:.2f}")
