@@ -71,6 +71,7 @@ code(r"""
 #@title 2. Install Beat This!, Demucs and helpers (2 min)
 !pip -q install "beat_this @ https://github.com/CPJKU/beat_this/archive/main.zip" pytorch_lightning pedalboard demucs mir_eval soxr
 !wget -q -O /content/auto_osu_bpm.py https://raw.githubusercontent.com/AthenaCollab/auto-osu-bpm/main/auto_osu_bpm.py
+!wget -q -O /content/redlines.py https://raw.githubusercontent.com/AthenaCollab/auto-osu-bpm/main/redlines.py
 print("ok")
 """)
 

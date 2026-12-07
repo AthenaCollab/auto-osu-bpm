@@ -1,0 +1,145 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "redlines.py",
+  "language": "python",
+  "kind": "pyo3",
+  "crate_name": "redlines-rs",
+  "exports": [
+    {
+      "name": "red_lines",
+      "file": "redlines.py",
+      "line": 404,
+      "params": [
+        {
+          "name": "t_ms",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "mask",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "snapped",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "tolv",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "drift",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "mode",
+          "ts_type": "string",
+          "optional": true,
+          "rest": false,
+          "default": "\"auto\""
+        },
+        {
+          "name": "meter_fixed",
+          "ts_type": "int",
+          "optional": true,
+          "rest": false,
+          "default": "0"
+        },
+        {
+          "name": "min_beats",
+          "ts_type": "int",
+          "optional": true,
+          "rest": false,
+          "default": "1"
+        },
+        {
+          "name": "nice",
+          "ts_type": "boolean",
+          "optional": true,
+          "rest": false,
+          "default": "True"
+        },
+        {
+          "name": "robust",
+          "ts_type": "boolean",
+          "optional": true,
+          "rest": false,
+          "default": "True"
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "split_islands",
+      "file": "redlines.py",
+      "line": 28,
+      "reason": "takes numpy arrays, stays in Python; red_lines is the ported entry"
+    },
+    {
+      "name": "steady_fit",
+      "file": "redlines.py",
+      "line": 42,
+      "reason": "takes numpy arrays, stays in Python; red_lines is the ported entry"
+    },
+    {
+      "name": "steady_segment",
+      "file": "redlines.py",
+      "line": 116,
+      "reason": "takes numpy arrays, stays in Python; red_lines is the ported entry"
+    },
+    {
+      "name": "merge_steady",
+      "file": "redlines.py",
+      "line": 142,
+      "reason": "takes numpy arrays, stays in Python; red_lines is the ported entry"
+    },
+    {
+      "name": "robust_segments",
+      "file": "redlines.py",
+      "line": 179,
+      "reason": "takes numpy arrays, stays in Python; red_lines is the ported entry"
+    },
+    {
+      "name": "build_segments",
+      "file": "redlines.py",
+      "line": 285,
+      "reason": "takes numpy arrays, stays in Python; red_lines is the ported entry"
+    },
+    {
+      "name": "segment_beats",
+      "file": "redlines.py",
+      "line": 346,
+      "reason": "takes numpy arrays, stays in Python; red_lines is the ported entry"
+    },
+    {
+      "name": "assign_meters",
+      "file": "redlines.py",
+      "line": 389,
+      "reason": "takes numpy arrays, stays in Python; red_lines is the ported entry"
+    },
+    {
+      "name": "Segment",
+      "file": "redlines.py",
+      "line": 14,
+      "reason": "class: takes numpy arrays, stays in Python; red_lines is the ported entry"
+    }
+  ],
+  "float_tolerance": 1e-9
+}

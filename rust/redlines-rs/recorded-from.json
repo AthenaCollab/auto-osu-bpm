@@ -1,0 +1,27 @@
+{
+  "unit": "redlines.py",
+  "files": 1,
+  "fingerprint": "d6b9bf8737ce4d25",
+  "loosened": {
+    "float_tolerance": 1e-9,
+    "ignore_key_order": false,
+    "messages": false
+  },
+  "cases": 214,
+  "cases_hash": "b0467aefbe333b8e",
+  "coverage": {
+    "lines": 327,
+    "reached": 315,
+    "files": [
+      {
+        "file": "redlines.py",
+        "lines": 327,
+        "reached": 315,
+        "missed": "25, 54, 155-156, 165-171, 194"
+      }
+    ]
+  },
+  "generated": 214,
+  "dropped": 0,
+  "inapplicable": 0
+}

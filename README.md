@@ -57,7 +57,7 @@ section's tempo. They are also listed, in osu! editor time, in the result and th
 | Tempo | Auto detect (one red line per section if the song is click-tracked, else drift splitting) / force live / force one BPM |
 | Drift limit | max ms any beat may be off its red line. Lower = tighter sync, more red lines (6 ms is a good default) |
 | Offset | shift everything if it's uniformly early/late |
-| Meter | Auto from detected downbeats, or force one |
+| Meter | Auto: 4/4 unless the detected downbeats clearly show another meter; or force one |
 | BPM fix | double / halve if the whole song came out at half or double speed; x1.5 / x0.75 if it counted a dotted or triplet pulse (2 of its beats = 3 real ones, or 4 = 3) |
 | Octave-jump protection | folds short half-time / double-time sections back to the main tempo |
 | Drum separation | Demucs drum stem — slower but much better on dense mixes |

@@ -248,10 +248,19 @@
   "segments": [
    {
     "start_beat": 0,
-    "n": 98,
+    "n": 2,
     "time_ms": 296,
+    "beat_len": 469.0,
+    "meter": 4,
+    "on_downbeat": false,
+    "max_err_ms": 0.0
+   },
+   {
+    "start_beat": 2,
+    "n": 96,
+    "time_ms": 1234,
     "beat_len": 468.75,
-    "meter": 2,
+    "meter": 4,
     "on_downbeat": true,
     "max_err_ms": 0.51
    },
@@ -260,7 +269,7 @@
     "n": 72,
     "time_ms": 46152,
     "beat_len": 468.75,
-    "meter": 9,
+    "meter": 4,
     "on_downbeat": true,
     "max_err_ms": 0.29
    }
@@ -616,9 +625,10 @@
    false
   ],
   "osu": [
-   "276,468.75,2,1,0,70,1,0",
-   "46132,468.75,9,1,0,70,1,0"
+   "276,469,4,1,0,70,1,8",
+   "1214,468.75,4,1,0,70,1,0",
+   "46132,468.75,4,1,0,70,1,0"
   ],
-  "sm": "#TITLE:song;\n#MUSIC:song.ogg;\n#OFFSET:-0.296000;\n#BPMS:0.000000=128.000000,\n97.826133=128.000000;\n#STOPS:;\n#TIMESIGNATURES:0.000000=2=4,\n97.826133=9=4;\n"
+  "sm": "#TITLE:song;\n#MUSIC:song.ogg;\n#OFFSET:-0.296000;\n#BPMS:0.000000=127.931770,\n2.000000=128.000000,\n97.825067=128.000000;\n#STOPS:;\n#TIMESIGNATURES:0.000000=4=4,\n2.000000=4=4,\n97.825067=4=4;\n"
  }
 }
